@@ -555,24 +555,112 @@ def build_plan(df, atr, t, direction, zone, fib, p, swings=None):
     rr1 = abs(t1[1] - entry) / risk if t1 else None
     rr2 = abs(t2[1] - entry) / risk if t2 else None
     # situacao desde o gatilho (informativo, nao e backtest)
-    status = "EM ANDAMENTO"
+    status, end_idx = "EM ANDAMENTO", None
     for j in range(t + 1, n):
         hit_stop = L[j] <= stop if long else H[j] >= stop
         hit_t1 = (t1 is not None) and (H[j] >= t1[1] if long else L[j] <= t1[1])
         if hit_stop and hit_t1:
-            status = "STOP (ambíguo)"
+            status, end_idx = "STOP (ambíguo)", j
             break
         if hit_stop:
-            status = "STOP ATINGIDO"
+            status, end_idx = "STOP ATINGIDO", j
             break
         if hit_t1:
-            status = "ALVO 1 ATINGIDO"
-            if t2 is not None and (H[j:].max() >= t2[1] if long else L[j:].min() <= t2[1]):
-                status = "ALVO 2 ATINGIDO"
+            status, end_idx = "ALVO 1 ATINGIDO", j
+            for k in range(j, n):          # segue ate o alvo 2 (ou ate o stop)
+                if t2 is not None and (H[k] >= t2[1] if long else L[k] <= t2[1]):
+                    status, end_idx = "ALVO 2 ATINGIDO", k
+                    break
+                if (L[k] <= stop if long else H[k] >= stop) and k > j:
+                    break
             break
+    estado = ("ABERTO" if status == "EM ANDAMENTO"
+              else "INVALIDADO" if status.startswith("STOP") else "ALVO ATINGIDO")
     return dict(entry=entry, stop=float(stop), risk=float(risk),
                 risk_pct=float(risk / entry * 100),
-                t1=t1, t2=t2, estrutural=estr, rr1=rr1, rr2=rr2, status=status)
+                t1=t1, t2=t2, estrutural=estr, rr1=rr1, rr2=rr2, status=status,
+                estado=estado, end_idx=end_idx)
+
+
+# ------------------------------------------------------------
+# 9. CAMINHO PREVISTO (cenarios a partir de hoje)
+# ------------------------------------------------------------
+def forecast_paths(df, atr, trend, ev, sr, fib, triggers, proj_days=30, speed_atr=0.25, proj=None):
+    """Dois cenarios (principal e alternativo) ligando os proximos niveis SMC/Fib.
+    Nao e previsao estatistica: e o roteiro de niveis que o preco visitaria se o
+    vies atual se confirmar. Velocidade = speed_atr * ATR por candle."""
+    n = len(df)
+    price = float(df["Close"].iloc[-1])
+    a = atr[-1] if np.isfinite(atr[-1]) and atr[-1] > 0 else price * 0.02
+    x0 = df.index[-1]
+    cal = 1.0 if (n < 2 or (df.index[-1] - df.index[-2]).days < 5) else 7.0
+    cand_cal = cal * (7 / 5 if cal == 1.0 else 1.0)       # candle -> dias corridos
+
+    ativos = sorted([t for t in triggers if t["estado"] == "ABERTO"], key=lambda t: -t["idx"])
+    score = float(ev["pts_alta"].iloc[-1] - ev["pts_baixa"].iloc[-1])
+    score += 15 if trend[-1] == "ALTA" else -15 if trend[-1] == "BAIXA" else 0
+
+    # votacao entre as fontes (cada uma +1 alta / -1 baixa / 0 neutra)
+    votos = []
+    votos.append(("SMC (estrutura + pontos)", 1 if score > 0 else -1 if score < 0 else 0, 1))
+    if ativos:
+        votos.append((f"Gatilho aberto ({ativos[0]['dir'].lower()})", 1 if ativos[0]["dir"] == "COMPRA" else -1, 2))
+    if proj:
+        m82 = proj.get("M82")
+        if m82 is not None and len(m82):
+            pa = float(m82["Probabilidade_Alta"].iloc[-1])
+            votos.append((f"Motor 8.2 ({m82['Classificacao'].iloc[0]}, P(alta) {pa:.0f}%)",
+                          1 if pa > 52 else -1 if pa < 48 else 0, 1))
+        d83 = proj.get("M83_atual") or {}
+        sg = d83.get("Sinal")
+        votos.append((f"Motor 8.3 ({sg or 'sem dados'})", 1 if sg == "COMPRA" else -1 if sg == "VENDA" else 0, 1))
+    tally = sum(v * w for _, v, w in votos)
+    if tally == 0:
+        tally = 1 if score > 0 else -1
+    main = "ALTA" if tally > 0 else "BAIXA"
+    motivo = "; ".join(f"{n}: {'alta' if v > 0 else 'baixa' if v < 0 else 'neutro'}" for n, v, _ in votos)
+
+    def niveis(direcao):
+        pr = []
+        if direcao == "ALTA":
+            pr += [l["preco"] for l in sr if l["lado"] == "R"]
+            if fib:
+                pr += [v for _, v in fib["alvo_up"]]
+            for t in ativos:
+                if t["dir"] == "COMPRA":
+                    pr += [x[1] for x in (t["t1"], t["t2"]) if x]
+            pr = sorted(p for p in pr if p > price + 0.3 * a)
+        else:
+            pr += [l["preco"] for l in sr if l["lado"] == "S"]
+            if fib:
+                pr += [v for _, v in fib["alvo_dn"]]
+            for t in ativos:
+                if t["dir"] == "VENDA":
+                    pr += [x[1] for x in (t["t1"], t["t2"]) if x]
+            pr = sorted((p for p in pr if p < price - 0.3 * a), reverse=True)
+        out = []
+        for p in pr:
+            if not out or abs(p - out[-1]) > 0.3 * a:
+                out.append(p)
+        return out[:4]
+
+    def trilha(direcao):
+        pts, cur, dias = [(x0, price)], price, 0.0
+        for lv in niveis(direcao):
+            d = abs(lv - cur) / (speed_atr * a) * cand_cal
+            if dias + d > proj_days:
+                frac = (proj_days - dias) / d if d > 0 else 0
+                pts.append((x0 + pd.Timedelta(days=proj_days), cur + (lv - cur) * frac))
+                return pts
+            dias += d
+            cur = lv
+            pts.append((x0 + pd.Timedelta(days=dias), lv))
+        return pts
+
+    alt = "BAIXA" if main == "ALTA" else "ALTA"
+    return dict(main=dict(dir=main, pts=trilha(main), motivo=motivo),
+                alt=dict(dir=alt, pts=trilha(alt)), score=score,
+                ativos=len(ativos), votos=votos, saldo=tally)
 
 
 # ------------------------------------------------------------
@@ -690,6 +778,17 @@ def analyze(df: pd.DataFrame, params: dict | None = None) -> dict:
     fib = fib_analysis(df, atr, n - 1, p["fib_window"], p["min_dist_target_atr"], swings)
     sr = sr_levels(df, atr, obs, fvgs, pools, swings, fib, p)
 
+    proj, proj_err = None, None
+    if len(df) >= 151:
+        try:
+            import smc_projection as sp
+            proj = sp.projetar_tudo(df, float(ev["pts_alta"].iloc[-1]), float(ev["pts_baixa"].iloc[-1]))
+        except Exception as ex:           # projecao e complementar: nao derruba a analise SMC
+            proj_err = f"{type(ex).__name__}: {ex}"
+    else:
+        proj_err = "Projeção estatística (módulos 8.x) exige ao menos 151 candles."
+    fc = forecast_paths(df, atr, trend, ev, sr, fib, triggers, p.get("proj_days", 30), proj=proj)
+
     return dict(df=df, atr=atr, params=p, swings=swings, trend=trend, events=events,
                 obs=obs, fvgs=fvgs, pools=pools, sweeps=sweeps, ev=ev,
-                triggers=triggers, fib=fib, sr=sr)
+                triggers=triggers, fib=fib, sr=sr, forecast=fc, proj=proj, proj_err=proj_err)

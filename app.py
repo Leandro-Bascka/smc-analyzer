@@ -60,6 +60,9 @@ show_liq = st.sidebar.checkbox("Liquidez (BSL/SSL) e Sweeps", True)
 show_swings = st.sidebar.checkbox("Swings (HH/HL/LH/LL)", False)
 show_trig = st.sidebar.checkbox("Gatilhos de entrada", True)
 show_ant = st.sidebar.checkbox("  incluir antecipados antigos", False)
+show_closed = st.sidebar.checkbox("  mostrar gatilhos encerrados (alvo/stop)", False)
+show_path = st.sidebar.checkbox("Caminho previsto (cenários SMC)", True)
+show_cone = st.sidebar.checkbox("Cone de projeção estatística (5–30 pregões)", True)
 show_proj = st.sidebar.checkbox("Projeção 30 dias (S/R SMC)", True)
 show_fib = st.sidebar.checkbox("Alvos Fibonacci", True)
 show_fibgrid = st.sidebar.checkbox("Todos os níveis Fibonacci", False)
@@ -80,7 +83,7 @@ if df_raw is None or len(df_raw) == 0:
     st.stop()
 
 params = dict(swing_left=swing_n, swing_right=swing_n, min_pts=min_pts,
-              trigger_lookback=trig_days, fib_window=fib_window)
+              trigger_lookback=trig_days, fib_window=fib_window, proj_days=proj_days)
 try:
     R = run(df_raw, params)
 except Exception as e:
@@ -95,6 +98,16 @@ v0 = max(0, n - n_view)                      # primeiro candle visível
 x_last = df.index[-1]
 step = pd.Timedelta(days=7) if (len(df) > 2 and (df.index[-1] - df.index[-2]).days >= 5) else pd.Timedelta(days=1)
 x_end = x_last + pd.Timedelta(days=proj_days)
+weekly = step >= pd.Timedelta(days=7)
+PROJ = R.get("proj")
+
+
+def h_date(h):
+    return x_last + (pd.Timedelta(days=7 * h) if weekly else pd.offsets.BDay(h))
+
+
+if show_cone and PROJ is not None and len(PROJ["M82"]):
+    x_end = max(x_end, h_date(int(PROJ["M82"]["Horizonte"].max())))
 
 
 def X(i):
@@ -112,23 +125,36 @@ cB.metric("Tendência (estrutura)", {"ALTA": "Alta ▲", "BAIXA": "Baixa ▼"}.g
 cC.metric("Pontos compra / venda", f"{ev['pts_alta'].iloc[-1]:.0f} / {ev['pts_baixa'].iloc[-1]:.0f}")
 cD.metric("ATR(14)", f"{a_now:,.2f}")
 
-recent = [t for t in R["triggers"] if t["ago"] <= trig_days]
-recent.sort(key=lambda t: t["idx"], reverse=True)
-if recent:
-    for t in recent:
-        quando = "hoje" if t["ago"] == 0 else f"{t['ago']} candle(s) atrás"
-        msg = (f"**{t['dir']} {t['tipo'].lower()}** em {t['data']:%d/%m/%Y} ({quando}) — "
-               f"zona: {t['zona']} · entrada {t['entry']:,.2f} · stop {t['stop']:,.2f} "
-               f"({t['risk_pct']:.1f}%) · ")
-        if t["t1"]:
-            msg += f"alvo 1 {t['t1'][1]:,.2f} (Fib {t['t1'][0]}, RR {t['rr1']:.1f})"
-        if t["t2"]:
-            msg += f" · alvo 2 {t['t2'][1]:,.2f} (Fib {t['t2'][0]}, RR {t['rr2']:.1f})"
-        msg += f" · situação: {t['status']}"
-        (st.success if t["dir"] == "COMPRA" else st.error)(msg, icon="🟢" if t["dir"] == "COMPRA" else "🔴")
+ESTADO_ICON = {"ABERTO": "🟢 ABERTO", "ALVO ATINGIDO": "🎯 ALVO ATINGIDO", "INVALIDADO": "❌ INVALIDADO (stop)"}
+abertos = sorted([t for t in R["triggers"] if t["estado"] == "ABERTO"], key=lambda t: -t["idx"])
+recent = sorted([t for t in R["triggers"] if t["ago"] <= trig_days], key=lambda t: -t["idx"])
+fc = R["forecast"]
+
+if abertos:
+    st.success(f"**Gatilho de entrada: JÁ OCORREU e segue em aberto** ({len(abertos)} em andamento, "
+               f"nenhum alvo ou stop atingido ainda).", icon="✅")
+elif recent:
+    st.info(f"Gatilho ocorreu nos últimos {trig_days} candles, mas já foi encerrado (alvo ou stop). "
+            f"Não há entrada em aberto.", icon="ℹ️")
 else:
-    st.warning(f"Nenhum gatilho de entrada nos últimos {trig_days} candles. "
-               f"Veja o histórico de gatilhos abaixo do gráfico.")
+    st.warning(f"**Gatilho de entrada: NÃO ocorreu** nos últimos {trig_days} candles e não há nenhum em aberto.",
+               icon="⏳")
+
+mostrar = abertos + [t for t in recent if t["estado"] != "ABERTO"]
+for t in mostrar:
+    quando = "hoje" if t["ago"] == 0 else f"{t['ago']} candle(s) atrás"
+    msg = (f"**{t['dir']} {t['tipo'].lower()}** em {t['data']:%d/%m/%Y} ({quando}) — "
+           f"zona: {t['zona']} · entrada {t['entry']:,.2f} · stop {t['stop']:,.2f} "
+           f"({t['risk_pct']:.1f}%) · ")
+    if t["t1"]:
+        msg += f"alvo 1 {t['t1'][1]:,.2f} (Fib {t['t1'][0]}, RR {t['rr1']:.1f})"
+    if t["t2"]:
+        msg += f" · alvo 2 {t['t2'][1]:,.2f} (Fib {t['t2'][0]}, RR {t['rr2']:.1f})"
+    msg += f" · **{ESTADO_ICON[t['estado']]}**"
+    if t["estado"] == "ABERTO":
+        (st.success if t["dir"] == "COMPRA" else st.error)(msg, icon="🟢" if t["dir"] == "COMPRA" else "🔴")
+    else:
+        st.markdown(f"<div style='opacity:.55;font-size:.9rem'>{msg}</div>", unsafe_allow_html=True)
 
 # ------------------------------------------------------------
 # GRÁFICO
@@ -237,35 +263,61 @@ if show_liq:
                                  textfont=dict(size=9, color=AMBER), showlegend=False,
                                  hovertext=f"Sweep {sw['qual']} @ {sw['nivel']:.2f}"), row=1, col=1)
 
-# Gatilhos (marcadores)
+# Gatilhos: abertos em cor; encerrados (alvo/stop) so se pedido, em cinza
+GREYC = "#78909c"
 if show_trig:
     tv = [t for t in R["triggers"] if t["idx"] >= v0]
-    for kind, sym in (("CONFIRMADO", "triangle"), ("ANTECIPADO", "circle-open")):
+
+    def visivel(t):
+        if t["estado"] == "ABERTO":
+            return t["tipo"] == "CONFIRMADO" or show_ant or t["ago"] <= trig_days
+        return show_closed
+
+    for estado in ("ABERTO", "ENCERRADO"):
         for dr in ("COMPRA", "VENDA"):
-            sel = [t for t in tv if t["tipo"] == kind and t["dir"] == dr
-                   and (kind == "CONFIRMADO" or show_ant or t["ago"] <= trig_days)]
+            sel = [t for t in tv if visivel(t) and t["dir"] == dr
+                   and (t["estado"] == "ABERTO") == (estado == "ABERTO")]
             if not sel:
                 continue
             buy = dr == "COMPRA"
+            cor = (UP if buy else DN) if estado == "ABERTO" else GREYC
             fig.add_trace(go.Scatter(
                 x=[t["data"] for t in sel],
                 y=[df["Low"].iloc[t["idx"]] - 0.5 * atr[t["idx"]] if buy else df["High"].iloc[t["idx"]] + 0.5 * atr[t["idx"]] for t in sel],
                 mode="markers",
-                marker=dict(symbol=sym if kind == "ANTECIPADO" else ("triangle-up" if buy else "triangle-down"),
-                            size=12 if kind == "CONFIRMADO" else 10,
-                            color=UP if buy else DN, line=dict(width=2, color=UP if buy else DN)),
-                name=f"{dr.title()} {kind.lower()}",
+                marker=dict(symbol=("triangle-up" if buy else "triangle-down"), size=13 if estado == "ABERTO" else 9,
+                            color=cor, opacity=1 if estado == "ABERTO" else .6, line=dict(width=1, color=cor)),
+                name=f"{dr.title()} " + ("em aberto" if estado == "ABERTO" else "encerrado"),
                 hovertext=[f"{t['dir']} {t['tipo']} · {t['zona']}<br>Entrada {t['entry']:.2f} · Stop {t['stop']:.2f}"
-                           f"<br>Pontos {t['pts']:.0f} · {t['status']}" for t in sel],
+                           f"<br>Pontos {t['pts']:.0f} · {ESTADO_ICON[t['estado']]}<br>{t['status']}" for t in sel],
                 hoverinfo="text"), row=1, col=1)
-    # plano do gatilho mais recente (entrada/stop)
-    if recent:
-        t = recent[0]
-        x0 = t["data"]
-        hline(x0, x_end if show_proj else x_last, t["entry"], BLUE, "solid", 1)
-        hline(x0, x_end if show_proj else x_last, t["stop"], "#e53935", "dot", 1)
-        label(x_last + (x_end - x_last) * 0.5, t["entry"], f"Entrada {t['entry']:.2f}", BLUE, "center")
-        label(x_last + (x_end - x_last) * 0.5, t["stop"], f"Stop {t['stop']:.2f}", "#e53935", "center")
+    # encerrados: riscar o trecho entrada -> fim
+    if show_closed:
+        for t in tv:
+            if t["estado"] != "ABERTO" and t["end_idx"] is not None:
+                shapes.append(dict(type="line", xref="x", yref="y", x0=t["data"], x1=X(t["end_idx"]),
+                                   y0=t["entry"], y1=t["entry"], line=dict(color=GREYC, width=1, dash="dot")))
+                fig.add_trace(go.Scatter(x=[X(t["end_idx"])], y=[t["entry"]], mode="text",
+                                         text=["🎯" if t["estado"] == "ALVO ATINGIDO" else "✖"],
+                                         showlegend=False, hoverinfo="skip"), row=1, col=1)
+    # plano dos gatilhos em aberto (entrada, stop, alvos)
+    xx = x_end if show_proj else x_last
+    for k, t in enumerate(abertos[:3]):
+        main_ = k == 0
+        cor = UP if t["dir"] == "COMPRA" else DN
+        w = 1.4 if main_ else 0.8
+        hline(t["data"], xx, t["entry"], BLUE, "solid", w)
+        hline(t["data"], xx, t["stop"], "#e53935", "dot", w)
+        for tg, nm in ((t["t1"], "T1"), (t["t2"], "T2")):
+            if tg:
+                hline(t["data"], xx, tg[1], cor, "dash", w)
+        if main_:
+            xm = x_last + (x_end - x_last) * 0.5
+            label(xm, t["entry"], f"Entrada {t['entry']:.2f}", BLUE, "center")
+            label(xm, t["stop"], f"Stop {t['stop']:.2f}", "#e53935", "center")
+            for tg, nm in ((t["t1"], "T1"), (t["t2"], "T2")):
+                if tg:
+                    label(xm, tg[1], f"{nm} {tg[1]:.2f}", cor, "center")
 
 # Projeção de S/R (SMC)
 if show_proj:
@@ -276,6 +328,44 @@ if show_proj:
         hline(x_last, x_end, lv["preco"], col, "dashdot", 1.5)
         nm_ = lv["nome"] if len(lv["nome"]) <= 26 else lv["nome"][:25] + "…"
         label(x_end, lv["preco"], f"{lv['rot']} {lv['preco']:.2f} · {nm_}", col, "left", 9)
+
+# Caminho previsto (cenarios)
+if show_path:
+    for key, cor, dash, w, nome in (("alt", GREY, "dot", 2, "Cenário alternativo"),
+                                    ("main", None, "solid", 3.5, "Cenário principal")):
+        sc = fc[key]
+        if len(sc["pts"]) < 2:
+            continue
+        c_ = cor or (UP if sc["dir"] == "ALTA" else DN)
+        seta = "▲" if sc["dir"] == "ALTA" else "▼"
+        fig.add_trace(go.Scatter(
+            x=[p[0] for p in sc["pts"]], y=[p[1] for p in sc["pts"]], mode="lines+markers",
+            line=dict(color=c_, width=w, dash=dash), marker=dict(size=7, color=c_),
+            name=f"{nome} {seta}",
+            hovertext=[f"{nome}<br>{p[0]:%d/%m} · {p[1]:.2f}" for p in sc["pts"]], hoverinfo="text"),
+            row=1, col=1)
+        label(sc["pts"][-1][0], sc["pts"][-1][1], f"{nome} {seta}", c_, "left", 9)
+
+# Cone de projecao estatistica (modelo 8.2: preco base e faixa +-1 desvio)
+if show_cone and PROJ is not None and len(PROJ["M82"]):
+    m = PROJ["M82"]
+    xs = [x_last] + [h_date(int(h)) for h in m["Horizonte"]]
+    base = [price] + list(m["Preco_Base"])
+    hi_ = [price] + list(m["Preco_Otimista"])
+    lo_ = [price] + list(m["Preco_Pessimista"])
+    fig.add_trace(go.Scatter(x=xs, y=hi_, mode="lines", line=dict(width=0), showlegend=False,
+                             hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=xs, y=lo_, mode="lines", line=dict(width=0), fill="tonexty",
+                             fillcolor="rgba(179,157,219,.20)", name="Faixa ±1σ (8.2)",
+                             hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Scatter(
+        x=xs, y=base, mode="lines+markers+text", line=dict(color="#b39ddb", width=2.5, dash="dash"),
+        marker=dict(size=6, color="#b39ddb"), name="Preço base (8.2)",
+        text=[""] + [f"{int(h)}p" for h in m["Horizonte"]], textposition="top center",
+        textfont=dict(size=9, color="#b39ddb"),
+        hovertext=["Hoje"] + [f"{int(r.Horizonte)} pregões · base {r.Preco_Base:.2f}<br>faixa {r.Preco_Pessimista:.2f} – "
+                              f"{r.Preco_Otimista:.2f}<br>P(alta) {r.Probabilidade_Alta:.0f}%" for r in m.itertuples()],
+        hoverinfo="text"), row=1, col=1)
 
 # Fibonacci
 fib = R["fib"]
@@ -294,7 +384,7 @@ if show_fib and fib:
 
 fig.update_layout(shapes=shapes, annotations=annots, height=760, template="plotly_dark",
                   margin=dict(l=10, r=10, t=10, b=10), xaxis_rangeslider_visible=False,
-                  legend=dict(orientation="h", y=1.02, x=0), hovermode="closest", dragmode="pan",
+                  legend=dict(orientation="h", y=1.02, x=0, font=dict(color="#cfd8dc")), hovermode="closest", dragmode="pan",
                   paper_bgcolor="#0e1117", plot_bgcolor="#0e1117", font=dict(color="#cfd8dc"))
 fig.update_xaxes(gridcolor="#1f2430")
 fig.update_yaxes(gridcolor="#1f2430")
@@ -303,6 +393,10 @@ ymin = vis["Low"].min()
 ymax = vis["High"].max()
 pad = (ymax - ymin) * 0.06
 ys = [ymin, ymax] + [lv["preco"] for lv in R["sr"]]
+if show_path:
+    ys += [p[1] for k in ("main", "alt") for p in fc[k]["pts"]]
+if show_cone and PROJ is not None and len(PROJ["M82"]):
+    ys += list(PROJ["M82"]["Preco_Otimista"]) + list(PROJ["M82"]["Preco_Pessimista"])
 if fib and show_fib:
     ys += [v for _, v in fib["alvo_up"] + fib["alvo_dn"]]
 fig.update_yaxes(range=[min(ys) - pad, max(ys) + pad], row=1, col=1)
@@ -314,7 +408,49 @@ st.plotly_chart(fig, width='stretch', config=dict(scrollZoom=True, displaylogo=F
 # ------------------------------------------------------------
 # TABELAS
 # ------------------------------------------------------------
-t1, t2, t3 = st.tabs(["Alvos Fibonacci", "Suportes e resistências projetados", "Histórico de gatilhos"])
+t0, t1, t2, t3 = st.tabs(["Caminho previsto", "Alvos Fibonacci", "Suportes e resistências projetados", "Histórico de gatilhos"])
+with t0:
+    m, al = fc["main"], fc["alt"]
+    st.markdown(f"**Cenário principal: {'ALTA ▲' if m['dir'] == 'ALTA' else 'BAIXA ▼'}** — base: {m['motivo']}.")
+    rows = [{"Etapa": i, "Data estimada": p[0].strftime("%d/%m/%Y"), "Preço": round(p[1], 2),
+             "Variação %": round((p[1] / price - 1) * 100, 2)} for i, p in enumerate(m["pts"][1:], 1)]
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch') if rows else st.caption("Sem níveis à frente nessa direção.")
+    st.markdown(f"**Cenário alternativo: {'ALTA ▲' if al['dir'] == 'ALTA' else 'BAIXA ▼'}** (se o principal falhar).")
+    rows = [{"Etapa": i, "Data estimada": p[0].strftime("%d/%m/%Y"), "Preço": round(p[1], 2),
+             "Variação %": round((p[1] / price - 1) * 100, 2)} for i, p in enumerate(al["pts"][1:], 1)]
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
+    st.caption("O caminho liga, em ordem, os próximos níveis SMC e Fibonacci na direção do viés, "
+               "com ritmo de 0,25 ATR por candle. É um roteiro de níveis, não uma previsão estatística; "
+               "as datas são estimativas.")
+    st.markdown("---")
+    st.markdown(f"**Como o cenário principal foi decidido** (saldo {fc['saldo']:+d}):")
+    for nome, v, w in fc["votos"]:
+        st.markdown(f"- {nome}: {'🟢 alta' if v > 0 else '🔴 baixa' if v < 0 else '⚪ neutro'}" + (f" (peso {w})" if w > 1 else ""))
+    if PROJ is None:
+        st.info(R.get("proj_err") or "Projeção estatística indisponível.")
+    else:
+        st.markdown("**Projeção estatística por horizonte (pregões)**")
+        m8, m81, m82 = PROJ["M8"], PROJ["M81"], PROJ["M82"]
+        rows = []
+        for h in m82["Horizonte"]:
+            r2 = m82[m82["Horizonte"] == h].iloc[0]
+            r8 = m8[m8["Horizonte_Pregoes"] == h].iloc[0]
+            r81 = m81[m81["Horizonte"] == h].iloc[0]
+            rows.append({"Horizonte": int(h), "Data est.": h_date(int(h)).strftime("%d/%m/%Y"),
+                         "8.2 base": round(r2["Preco_Base"], 2), "8.2 faixa": f"{r2['Preco_Pessimista']:.2f} – {r2['Preco_Otimista']:.2f}",
+                         "8.2 P(alta)": f"{r2['Probabilidade_Alta']:.0f}%",
+                         "8.1 base": round(r81["Cenario_Base"], 2), "8.1 P(alta)": f"{r81['Probabilidade_Alta_%']:.0f}%",
+                         "8 base": round(r8["Cenario_Base"], 2), "8 P(alta)": f"{r8['Probabilidade_Alta']:.0f}%"})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
+        d83 = PROJ["M83_atual"]
+        st.markdown(f"**Reversão / confirmação (módulo 8.3):** sinal **{d83['Sinal']}** ({d83['Tipo_Sinal']}) · "
+                    f"pontos alta {d83['Pontos_Alta']:.0f} / baixa {d83['Pontos_Baixa']:.0f} · RSI {d83['RSI']:.0f} · "
+                    f"ADX {d83['ADX']:.0f} · estrutura alta/baixa: {d83['Estrutura_Alta']}/{d83['Estrutura_Baixa']} · "
+                    f"divergência alta/baixa: {'sim' if d83['Divergencia_Alta'] else 'não'}/{'sim' if d83['Divergencia_Baixa'] else 'não'}")
+        st.caption("Modelo 8.2 (EMAs 9/21/50/200, RSI, MACD, ADX, volume) é o que desenha o cone; 8.1 e 8 aparecem para comparação. "
+                   "A faixa é ±1 desvio da volatilidade de 60 pregões. As probabilidades vêm da distribuição normal do drift; "
+                   "não foram validadas por backtest aqui.")
 with t1:
     if fib:
         st.caption(f"Perna de {fib['leg'].lower()}: mínima {fib['low']:.2f} → máxima {fib['high']:.2f} "
@@ -346,7 +482,7 @@ with t3:
                      "Entrada": round(t["entry"], 2), "Stop": round(t["stop"], 2),
                      "Alvo 1": round(t["t1"][1], 2) if t["t1"] else None,
                      "Alvo 2": round(t["t2"][1], 2) if t["t2"] else None,
-                     "RR1": round(t["rr1"], 2) if t["rr1"] else None, "Situação": t["status"]})
+                     "RR1": round(t["rr1"], 2) if t["rr1"] else None, "Estado": ESTADO_ICON[t["estado"]], "Detalhe": t["status"]})
     st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
     st.caption("A coluna Situação apenas informa o que o preço fez após o gatilho; não é um backtest.")
 
