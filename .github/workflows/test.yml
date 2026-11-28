@@ -3,7 +3,7 @@ name: Teste automatico
 on:
   push:
   pull_request:
-  workflow_dispatch:   # permite rodar manualmente pela aba Actions
+  workflow_dispatch:   # permite rodar manualmente pela aba Actions (e pelo botao do app)
 
 jobs:
   test:
@@ -19,23 +19,37 @@ jobs:
       - name: Instalar dependencias
         run: pip install -r requirements.txt
 
-      - name: Testar o motor SMC
+      - name: Testar o motor SMC e a projecao
         run: |
           python - <<'PY'
           import smc_engine as e
           r = e.analyze(e.synthetic_ohlcv())
           assert len(r["swings"]) > 0 and len(r["obs"]) > 0
           assert r["fib"] is not None
+          assert r["proj"] is not None, r["proj_err"]
           print("motor ok:", len(r["triggers"]), "gatilhos")
+          PY
+
+      - name: Testar o scanner B3 (dados sinteticos)
+        run: |
+          python - <<'PY'
+          import smc_scanner as sc
+          tk = sc.normalize(sc.B3_LIQUIDAS)[:20]
+          dados, _ = sc.synthetic_batch(tk)
+          res, erros = sc.scan_all(dados, {}, 3, 0.05, False)
+          assert not erros, erros
+          print("scanner ok:", len(res), "achados em", len(dados), "ativos")
           PY
 
       - name: Testar a interface (Streamlit)
         run: |
           python - <<'PY'
           from streamlit.testing.v1 import AppTest
-          at = AppTest.from_file("app.py", default_timeout=90)
+          at = AppTest.from_file("app.py", default_timeout=120)
+          at.session_state["fonte"] = "Demo (sintético)"
           at.run()
-          at.sidebar.radio[0].set_value("Demo (sintético)").run()
+          assert not at.exception, [e.value for e in at.exception]
+          at.sidebar.radio(key="modo").set_value("Scanner B3").run()
           assert not at.exception, [e.value for e in at.exception]
           print("app ok")
           PY
