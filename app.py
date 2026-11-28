@@ -6,6 +6,7 @@ from plotly.subplots import make_subplots
 
 import smc_engine as eng
 import smc_scanner as sc
+import smc_github as gh
 
 st.set_page_config(page_title="SMC Analyzer", layout="wide", page_icon="📈")
 
@@ -134,11 +135,42 @@ def render_scanner():
                "Ferramenta educacional, não é recomendação de investimento.")
 
 
+
+def render_github_panel():
+    """Botao para disparar o workflow do GitHub Actions (token em st.secrets)."""
+    with st.sidebar.expander("GitHub Actions"):
+        try:
+            cfg = gh.get_cfg(st.secrets)
+        except Exception:
+            cfg = None
+        if cfg is None:
+            st.caption("Não configurado. Em **Settings → Secrets** do app no Streamlit Cloud (ou em "
+                       "`.streamlit/secrets.toml` local) adicione:")
+            st.code('[github]\ntoken = "github_pat_..."\nrepo = "SEU_USUARIO/smc-analyser"\n'
+                    'workflow = "test.yml"\nref = "main"', language="toml")
+            st.caption("O token precisa da permissão **Actions: Read and write** apenas neste repositório.")
+            return
+        st.caption(f"{cfg['repo']} · {cfg['workflow']} · {cfg['ref']}")
+        c1, c2 = st.columns(2)
+        if c1.button("▶ Rodar", key="gh_run", width="stretch"):
+            ok, msg = gh.dispatch(cfg)
+            (st.success if ok else st.error)(msg)
+        c2.button("↻ Status", key="gh_status", width="stretch")   # o rerun ja atualiza abaixo
+        run, err = gh.latest_run(cfg)
+        if err:
+            st.error(err)
+        elif run is None:
+            st.caption("Nenhuma execução ainda.")
+        else:
+            st.markdown(f"Última execução #{run['numero']}: **{gh.estado_legivel(run)}**  \n"
+                        f"[ver no GitHub]({run['url']})")
+
 # ------------------------------------------------------------
 # SIDEBAR
 # ------------------------------------------------------------
 st.sidebar.title("SMC Analyzer")
 modo = st.sidebar.radio("Modo", ["Análise individual", "Scanner B3"], key="modo")
+render_github_panel()
 if modo == "Scanner B3":
     render_scanner()
     st.stop()
