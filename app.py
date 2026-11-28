@@ -552,7 +552,7 @@ if fib and show_fib:
     ys += [v for _, v in fib["alvo_up"] + fib["alvo_dn"]]
 fig.update_yaxes(range=[min(ys) - pad, max(ys) + pad], row=1, col=1)
 # fins de semana ocultos so em dados diarios de ativos que nao negociam sabado/domingo
-if step == pd.Timedelta(days=1) and not (df.index.dayofweek >= 5).any():
+if step == pd.Timedelta(days=1) and not (df.index.day_of_week >= 5).any():
     fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
 st.plotly_chart(fig, width='stretch', config=dict(scrollZoom=True, displaylogo=False))
 
