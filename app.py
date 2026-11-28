@@ -51,9 +51,9 @@ def load_batch(tickers: tuple, period: str):
 
 
 def _abrir(ticker):
-    st.session_state["modo"] = "Análise individual"
-    st.session_state["fonte"] = "Yahoo Finance"
-    st.session_state["ticker"] = ticker + ".SA"
+    """Pede para abrir o ativo no analisador; aplicado no topo da proxima execucao."""
+    st.session_state["_abrir_pendente"] = ticker
+    st.session_state["scan_gen"] = st.session_state.get("scan_gen", 0) + 1   # invalida a selecao antiga das tabelas
 
 
 def render_scanner():
@@ -111,24 +111,32 @@ def render_scanner():
         st.warning("Nenhum ativo atende aos filtros.")
         return
 
-    def mostrar(df_):
-        d = df_.copy()
+    def mostrar(df_, chave):
+        d = df_.copy().reset_index(drop=True)
         d["Direção"] = d["Direção"].map({"COMPRA": "🟢 COMPRA", "VENDA": "🔴 VENDA"})
-        st.dataframe(d, hide_index=True, width="stretch")
+        ev_ = st.dataframe(d, hide_index=True, width="stretch",
+                           key=f"{chave}_{st.session_state.get('scan_gen', 0)}",
+                           on_select="rerun", selection_mode="single-row")
+        if ev_.selection.rows:               # clique na linha -> abre a analise do ativo
+            _abrir(d.iloc[ev_.selection.rows[0]]["Ativo"])
+            st.rerun()
 
+    st.caption("👆 Clique na linha do ativo para abrir a análise completa dele.")
     ta, tb = st.tabs([f"Gatilho ocorreu ({int((sit == 'GATILHO OCORREU').sum())})",
                       f"Na zona / perto da entrada ({int((sit != 'GATILHO OCORREU').sum())})"])
     with ta:
         g = res[res["Situação"] == "GATILHO OCORREU"].dropna(axis=1, how="all")
-        mostrar(g) if len(g) else st.caption("Nenhum gatilho em aberto nos últimos candles.")
+        if len(g):
+            mostrar(g, "tab_gatilho")
+        else:
+            st.caption("Nenhum gatilho em aberto nos últimos candles.")
     with tb:
         p = res[res["Situação"] != "GATILHO OCORREU"][["Ativo", "Preço", "Tendência", "Situação", "Direção", "Zona",
                                                        "Dist. zona %", "Entrada", "Pts compra", "Pts venda"]]
-        mostrar(p) if len(p) else st.caption("Nenhum ativo perto de uma zona de entrada.")
-    st.markdown("---")
-    cc1, cc2 = st.columns([3, 1])
-    alvo = cc1.selectbox("Abrir ativo no analisador", list(res["Ativo"]), key="scan_sel")
-    cc2.button("Analisar ▶", on_click=_abrir, args=(alvo,), width="stretch")
+        if len(p):
+            mostrar(p, "tab_perto")
+        else:
+            st.caption("Nenhum ativo perto de uma zona de entrada.")
     st.download_button("Baixar resultado (CSV)", res.to_csv(index=False).encode("utf-8-sig"),
                        "scanner_b3.csv", "text/csv")
     st.caption("“Perto da entrada” = distância do preço até a borda da zona mais próxima. A coluna Entrada é a borda da zona. "
@@ -169,6 +177,11 @@ def render_github_panel():
 # SIDEBAR
 # ------------------------------------------------------------
 st.sidebar.title("SMC Analyzer")
+_pend = st.session_state.pop("_abrir_pendente", None)
+if _pend:                                   # veio de um clique no scanner
+    st.session_state["modo"] = "Análise individual"
+    st.session_state["fonte"] = "Yahoo Finance"
+    st.session_state["ticker"] = _pend if any(c in _pend for c in "-=.") else _pend + ".SA"
 modo = st.sidebar.radio("Modo", ["Análise individual", "Scanner B3"], key="modo")
 render_github_panel()
 if modo == "Scanner B3":
@@ -222,7 +235,11 @@ with st.sidebar.expander("Parâmetros SMC"):
     fib_window = st.slider("Janela da perna Fibonacci", 30, 250, 90, 10)
 
 if df_raw is None or len(df_raw) == 0:
-    st.info("Informe um ticker ou envie um CSV para começar.")
+    if fonte == "Yahoo Finance":
+        st.warning(f"Sem dados para **{ticker.strip()}**: ticker inexistente ou renomeado, sem histórico, "
+                   f"ou o Yahoo Finance está indisponível agora. Confira o código (ex.: PETR4.SA) e tente de novo.")
+    else:
+        st.info("Informe um ticker ou envie um CSV para começar.")
     st.stop()
 
 params = dict(swing_left=swing_n, swing_right=swing_n, min_pts=min_pts,
@@ -565,7 +582,10 @@ with t0:
     st.markdown(f"**Cenário principal: {'ALTA ▲' if m['dir'] == 'ALTA' else 'BAIXA ▼'}** — base: {m['motivo']}.")
     rows = [{"Etapa": i, "Data estimada": p[0].strftime("%d/%m/%Y"), "Preço": round(p[1], 2),
              "Variação %": round((p[1] / price - 1) * 100, 2)} for i, p in enumerate(m["pts"][1:], 1)]
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch') if rows else st.caption("Sem níveis à frente nessa direção.")
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
+    else:
+        st.caption("Sem níveis à frente nessa direção.")
     st.markdown(f"**Cenário alternativo: {'ALTA ▲' if al['dir'] == 'ALTA' else 'BAIXA ▼'}** (se o principal falhar).")
     rows = [{"Etapa": i, "Data estimada": p[0].strftime("%d/%m/%Y"), "Preço": round(p[1], 2),
              "Variação %": round((p[1] / price - 1) * 100, 2)} for i, p in enumerate(al["pts"][1:], 1)]
