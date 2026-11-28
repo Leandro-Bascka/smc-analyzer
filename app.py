@@ -5,11 +5,23 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 import smc_engine as eng
+import smc_scanner as sc
 
 st.set_page_config(page_title="SMC Analyzer", layout="wide", page_icon="📈")
 
 UP, DN = "#26a69a", "#ef5350"
 BLUE, AMBER, GREY = "#42a5f5", "#ffb300", "#90a4ae"
+
+# Tema: o grafico acompanha o tema do app (menu ⋮ > Settings > Theme). Padrao: escuro (.streamlit/config.toml)
+try:
+    _tema = st.context.theme.type
+except Exception:
+    _tema = st.get_option("theme.base") or "dark"
+DARK = _tema != "light"
+if DARK:
+    BG, GRID, FG, LABEL_BG, TEMPLATE, WM, OVL = "#0e1117", "#1f2430", "#cfd8dc", "rgba(20,20,20,.65)", "plotly_dark", "rgba(255,255,255,.07)", "#ffffff"
+else:
+    BG, GRID, FG, LABEL_BG, TEMPLATE, WM, OVL = "#ffffff", "#e6e9ef", "#37474f", "rgba(255,255,255,.78)", "plotly_white", "rgba(0,0,0,.07)", "#000000"
 
 
 # ------------------------------------------------------------
@@ -28,14 +40,113 @@ def run(df: pd.DataFrame, params: dict):
     return eng.analyze(df, params)
 
 
+
+# ------------------------------------------------------------
+# SCANNER B3
+# ------------------------------------------------------------
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_batch(tickers: tuple, period: str):
+    return sc.download_batch(list(tickers), period=period)
+
+
+def _abrir(ticker):
+    st.session_state["modo"] = "Análise individual"
+    st.session_state["fonte"] = "Yahoo Finance"
+    st.session_state["ticker"] = ticker + ".SA"
+
+
+def render_scanner():
+    st.title("Scanner B3")
+    st.caption("Procura ativos com gatilho de entrada SMC já ocorrido (e ainda em aberto) e ativos a "
+               "poucos % de uma zona de entrada (OB, Breaker ou FVG ativos, a favor da estrutura).")
+    sb = st.sidebar
+    fonte_s = sb.radio("Fonte do scan", ["Yahoo Finance", "Demo (sintético)"], key="scan_fonte")
+    lista = sb.radio("Universo", [f"Principais ({len(sc.B3_LIQUIDAS)})", f"Ampla ({len(sc.B3_AMPLA)})"], key="scan_lista")
+    extras = sb.text_area("Tickers extras (espaço ou vírgula)", "", key="scan_extras", placeholder="Ex.: BOVA11 SMAL11")
+    max_dist = sb.slider("Distância máxima até a zona (%)", 1.0, 10.0, 5.0, 0.5, key="scan_dist") / 100
+    dias = sb.slider("Gatilho: até N candles atrás", 1, 10, 3, key="scan_dias")
+    tipos = sb.multiselect("Tipos de gatilho", ["Confirmado", "Antecipado"], ["Confirmado", "Antecipado"], key="scan_tipos")
+    contra = sb.checkbox("Incluir zonas contra a tendência", False, key="scan_contra")
+    rodar = sb.button("Escanear", type="primary", width="stretch")
+
+    if rodar:
+        base = sc.B3_LIQUIDAS if lista.startswith("Principais") else sc.B3_AMPLA
+        tk = sc.normalize(list(base) + extras.replace(",", " ").split())
+        barra = st.progress(0.0, text="Baixando dados...")
+        if fonte_s == "Yahoo Finance":
+            dados, falhas = load_batch(tuple(tk), "2y")
+        else:
+            dados, falhas = sc.synthetic_batch(tk[:60])
+        res, erros = sc.scan_all(dados, {}, dias, max_dist, contra,
+                                 progress=lambda f, t: barra.progress(f, text=f"Analisando {t}"))
+        barra.empty()
+        ultimo = max((d.index[-1] for d in dados.values()), default=None)
+        st.session_state["scan"] = dict(res=res, falhas=falhas, erros=erros, n=len(dados), ultimo=ultimo,
+                                        fonte=fonte_s, dist=max_dist * 100, dias=dias)
+
+    S = st.session_state.get("scan")
+    if not S:
+        st.info("Ajuste os filtros na lateral e clique em **Escanear**.")
+        return
+    res = S["res"]
+    if len(res):
+        res = res[(res["Situação"] != "GATILHO OCORREU") | (res["Tipo"].isin(tipos))]
+    sit = res["Situação"] if len(res) else pd.Series(dtype=str)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Ativos analisados", S["n"])
+    c2.metric("Gatilho ocorreu", int((sit == "GATILHO OCORREU").sum()))
+    c3.metric("Na zona de entrada", int((sit == "NA ZONA DE ENTRADA").sum()))
+    c4.metric(f"Perto da entrada (≤{S['dist']:.1f}%)", int((sit == "PERTO DA ENTRADA").sum()))
+    st.caption(f"Dados até {S['ultimo']:%d/%m/%Y}" if S["ultimo"] is not None else "Sem dados.")
+    if S["fonte"] != "Yahoo Finance":
+        st.warning("Resultado com dados sintéticos: serve só para testar o scanner.")
+    if S["falhas"]:
+        with st.expander(f"{len(S['falhas'])} ticker(s) sem dados (renomeados, deslistados ou histórico curto)"):
+            st.write(", ".join(t.replace('.SA', '') for t in S["falhas"]))
+    if S["erros"]:
+        with st.expander(f"{len(S['erros'])} erro(s) de análise"):
+            st.write(S["erros"])
+    if not len(res):
+        st.warning("Nenhum ativo atende aos filtros.")
+        return
+
+    def mostrar(df_):
+        d = df_.copy()
+        d["Direção"] = d["Direção"].map({"COMPRA": "🟢 COMPRA", "VENDA": "🔴 VENDA"})
+        st.dataframe(d, hide_index=True, width="stretch")
+
+    ta, tb = st.tabs([f"Gatilho ocorreu ({int((sit == 'GATILHO OCORREU').sum())})",
+                      f"Na zona / perto da entrada ({int((sit != 'GATILHO OCORREU').sum())})"])
+    with ta:
+        g = res[res["Situação"] == "GATILHO OCORREU"].dropna(axis=1, how="all")
+        mostrar(g) if len(g) else st.caption("Nenhum gatilho em aberto nos últimos candles.")
+    with tb:
+        p = res[res["Situação"] != "GATILHO OCORREU"][["Ativo", "Preço", "Tendência", "Situação", "Direção", "Zona",
+                                                       "Dist. zona %", "Entrada", "Pts compra", "Pts venda"]]
+        mostrar(p) if len(p) else st.caption("Nenhum ativo perto de uma zona de entrada.")
+    st.markdown("---")
+    cc1, cc2 = st.columns([3, 1])
+    alvo = cc1.selectbox("Abrir ativo no analisador", list(res["Ativo"]), key="scan_sel")
+    cc2.button("Analisar ▶", on_click=_abrir, args=(alvo,), width="stretch")
+    st.download_button("Baixar resultado (CSV)", res.to_csv(index=False).encode("utf-8-sig"),
+                       "scanner_b3.csv", "text/csv")
+    st.caption("“Perto da entrada” = distância do preço até a borda da zona mais próxima. A coluna Entrada é a borda da zona. "
+               "Ferramenta educacional, não é recomendação de investimento.")
+
+
 # ------------------------------------------------------------
 # SIDEBAR
 # ------------------------------------------------------------
 st.sidebar.title("SMC Analyzer")
-fonte = st.sidebar.radio("Fonte de dados", ["Yahoo Finance", "Arquivo CSV", "Demo (sintético)"])
+modo = st.sidebar.radio("Modo", ["Análise individual", "Scanner B3"], key="modo")
+if modo == "Scanner B3":
+    render_scanner()
+    st.stop()
+fonte = st.sidebar.radio("Fonte de dados", ["Yahoo Finance", "Arquivo CSV", "Demo (sintético)"], key="fonte")
 df_raw = None
 if fonte == "Yahoo Finance":
-    ticker = st.sidebar.text_input("Ticker", "PETR4.SA",
+    st.session_state.setdefault("ticker", "PETR4.SA")
+    ticker = st.sidebar.text_input("Ticker", key="ticker",
                                    help="Ex.: PETR4.SA, VALE3.SA, AAPL, BTC-USD, EURUSD=X")
     c1, c2 = st.sidebar.columns(2)
     period = c1.selectbox("Período", ["1y", "2y", "3y", "5y"], index=1)
@@ -90,6 +201,12 @@ except Exception as e:
     st.error(f"Erro na análise: {e}")
     st.stop()
 
+if fonte == "Yahoo Finance":
+    ativo_nome = ticker.strip().upper().replace(".SA", "")
+elif fonte == "Arquivo CSV" and up is not None:
+    ativo_nome = up.name.rsplit(".", 1)[0].upper()
+else:
+    ativo_nome = "DEMO"
 df, atr, ev = R["df"], R["atr"], R["ev"]
 n = len(df)
 price = float(df["Close"].iloc[-1])
@@ -185,7 +302,7 @@ def hline(x0, x1, y, color, dash="solid", width=1):
 def label(x, y, text, color, xanchor="left", size=10, bg=True):
     annots.append(dict(x=x, y=y, xref="x", yref="y", text=text, showarrow=False,
                        xanchor=xanchor, yanchor="middle", font=dict(color=color, size=size),
-                       bgcolor="rgba(20,20,20,.65)" if bg else None, borderpad=1))
+                       bgcolor=LABEL_BG if bg else None, borderpad=1))
 
 
 def near(lo, hi, k=6.0):
@@ -322,7 +439,7 @@ if show_trig:
 # Projeção de S/R (SMC)
 if show_proj:
     shapes.append(dict(type="rect", xref="x", yref="paper", x0=x_last, x1=x_end, y0=0.2, y1=1,
-                       fillcolor="#ffffff", opacity=0.03, line=dict(width=0), layer="below"))
+                       fillcolor=OVL, opacity=0.03, line=dict(width=0), layer="below"))
     for lv in R["sr"]:
         col = UP if lv["lado"] == "S" else DN
         hline(x_last, x_end, lv["preco"], col, "dashdot", 1.5)
@@ -382,12 +499,14 @@ if show_fib and fib:
             hline(x_last, xf, v, col, "dot", 1.2)
             label(x_last + (xf - x_last) * 0.12, v, f"Alvo {i} {lado} {v:.2f} (Fib {k})", col, "left", 10)
 
-fig.update_layout(shapes=shapes, annotations=annots, height=760, template="plotly_dark",
+annots.append(dict(text=f"<b>{ativo_nome}</b>", xref="paper", yref="paper", x=0.40, y=0.58,
+                   showarrow=False, font=dict(size=110, color=WM), xanchor="center", yanchor="middle"))
+fig.update_layout(shapes=shapes, annotations=annots, height=760, template=TEMPLATE,
                   margin=dict(l=10, r=10, t=10, b=10), xaxis_rangeslider_visible=False,
-                  legend=dict(orientation="h", y=1.02, x=0, font=dict(color="#cfd8dc")), hovermode="closest", dragmode="pan",
-                  paper_bgcolor="#0e1117", plot_bgcolor="#0e1117", font=dict(color="#cfd8dc"))
-fig.update_xaxes(gridcolor="#1f2430")
-fig.update_yaxes(gridcolor="#1f2430")
+                  legend=dict(orientation="h", y=1.02, x=0, font=dict(color=FG)), hovermode="closest", dragmode="pan",
+                  paper_bgcolor=BG, plot_bgcolor=BG, font=dict(color=FG))
+fig.update_xaxes(gridcolor=GRID)
+fig.update_yaxes(gridcolor=GRID)
 fig.update_xaxes(range=[vis.index[0], x_end + pd.Timedelta(days=int(proj_days * 0.9))])
 ymin = vis["Low"].min()
 ymax = vis["High"].max()

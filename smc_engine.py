@@ -779,7 +779,7 @@ def analyze(df: pd.DataFrame, params: dict | None = None) -> dict:
     sr = sr_levels(df, atr, obs, fvgs, pools, swings, fib, p)
 
     proj, proj_err = None, None
-    if len(df) >= 151:
+    if len(df) >= 151 and not p.get("skip_proj"):
         try:
             import smc_projection as sp
             proj = sp.projetar_tudo(df, float(ev["pts_alta"].iloc[-1]), float(ev["pts_baixa"].iloc[-1]))
