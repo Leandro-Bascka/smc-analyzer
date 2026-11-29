@@ -7,6 +7,7 @@ from plotly.subplots import make_subplots
 import smc_engine as eng
 import smc_scanner as sc
 import smc_github as gh
+import smc_snapshot as snp
 
 st.set_page_config(page_title="SMC Analyzer", layout="wide", page_icon="📈")
 
@@ -571,12 +572,21 @@ fig.update_yaxes(range=[min(ys) - pad, max(ys) + pad], row=1, col=1)
 # fins de semana ocultos so em dados diarios de ativos que nao negociam sabado/domingo
 if step == pd.Timedelta(days=1) and not (df.index.day_of_week >= 5).any():
     fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
-st.plotly_chart(fig, width='stretch', config=dict(scrollZoom=True, displaylogo=False))
+SNAP_ATUAL = snp.build_snapshot(R, ativo_nome)
+_c1, _c2 = st.columns([5, 2])
+_c1.caption("📷 Câmera na barra do gráfico = imagem PNG · botão ao lado = print dos dados (cone, cenários, gatilhos, níveis) "
+            "para conferir depois na aba **Verificação**.")
+_c2.download_button("📸 Salvar print da análise", data=snp.to_json(SNAP_ATUAL), width="stretch",
+                    file_name=f"print_{ativo_nome}_{pd.Timestamp(SNAP_ATUAL['t0']):%Y%m%d}.json", mime="application/json",
+                    help="Baixa um arquivo com a análise de hoje. Carregue-o na aba Verificação nos próximos dias.")
+st.plotly_chart(fig, width='stretch', config=dict(
+    scrollZoom=True, displaylogo=False, displayModeBar=True,
+    toImageButtonOptions=dict(format="png", scale=2, filename=f"{ativo_nome}_{pd.Timestamp(SNAP_ATUAL['t0']):%Y%m%d}")))
 
 # ------------------------------------------------------------
 # TABELAS
 # ------------------------------------------------------------
-t0, t1, t2, t3 = st.tabs(["Caminho previsto", "Alvos Fibonacci", "Suportes e resistências projetados", "Histórico de gatilhos"])
+t0, t1, t2, t3, t4 = st.tabs(["Caminho previsto", "Alvos Fibonacci", "Suportes e resistências projetados", "Histórico de gatilhos", "Verificação (print)"])
 with t0:
     m, al = fc["main"], fc["alt"]
     st.markdown(f"**Cenário principal: {'ALTA ▲' if m['dir'] == 'ALTA' else 'BAIXA ▼'}** — base: {m['motivo']}.")
@@ -656,5 +666,56 @@ with t3:
                      "RR1": round(t["rr1"], 2) if t["rr1"] else None, "Estado": ESTADO_ICON[t["estado"]], "Detalhe": t["status"]})
     st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
     st.caption("A coluna Situação apenas informa o que o preço fez após o gatilho; não é um backtest.")
+
+with t4:
+    st.markdown("**Conferir se a análise estava certa.** Compara o que o app previu num dia com os candles que vieram depois.")
+    origem = st.radio("Origem do print", ["Voltar no tempo (replay)", "Arquivo de print salvo"], horizontal=True, key="ver_origem")
+    snap_c, erro_c = None, None
+    if origem.startswith("Voltar"):
+        N = st.slider("Refazer a análise como estaria N candles atrás", 5, 90, 20, key="ver_n",
+                      help="O motor é causal: usa só os dados até aquela data, como o app mostraria na época.")
+        if len(df) - N < 80:
+            erro_c = "Histórico insuficiente para voltar tanto. Escolha um N menor ou um período maior."
+        else:
+            try:
+                R_old = run(df_raw.iloc[:-N] if len(df_raw) > N else df_raw, params)
+                snap_c = snp.build_snapshot(R_old, ativo_nome)
+            except Exception as ex:
+                erro_c = f"Não foi possível refazer a análise: {ex}"
+    else:
+        up_p = st.file_uploader("Arquivo de print (.json) baixado com “📸 Salvar print da análise”", type="json", key="ver_up")
+        if up_p is not None:
+            try:
+                snap_c = snp.from_json(up_p.getvalue())
+                if snap_c.get("ativo") and snap_c["ativo"] != ativo_nome:
+                    st.warning(f"O print é de **{snap_c['ativo']}**, mas o ativo aberto é **{ativo_nome}**. "
+                               f"Abra o mesmo ativo para comparar.")
+                    snap_c = None
+            except Exception as ex:
+                erro_c = f"Arquivo inválido: {ex}"
+        else:
+            st.info("Envie um print salvo anteriormente. Os candles novos vêm do Yahoo Finance (ou do CSV aberto).")
+    if erro_c:
+        st.error(erro_c)
+    if snap_c is not None:
+        cmp = snp.compare(df, snap_c)
+        t0_ = pd.Timestamp(snap_c["t0"])
+        if cmp["n_after"] == 0:
+            st.info(f"O print é de {t0_:%d/%m/%Y} e ainda não há candles depois dele. Volte mais tarde.")
+        else:
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Print de", f"{t0_:%d/%m/%Y}")
+            m2.metric("Candles depois", cmp["n_after"])
+            m3.metric("Variação real", f"{cmp['ret'] * 100:+.2f}%")
+            tot = cmp["ok"] + cmp["erro"]
+            m4.metric("Acertos / erros", f"{cmp['ok']} / {cmp['erro']}" + (f" ({cmp['ok'] / tot * 100:.0f}%)" if tot else ""))
+            figc = snp.figura(df, snap_c, cmp, dict(UP=UP, DN=DN, FG=FG, BG=BG, GRID=GRID, TEMPLATE=TEMPLATE))
+            figc.add_annotation(text=f"<b>{ativo_nome}</b>", xref="paper", yref="paper", x=0.4, y=0.55, showarrow=False,
+                                font=dict(size=90, color=WM))
+            st.plotly_chart(figc, width="stretch", config=dict(scrollZoom=True, displaylogo=False))
+            st.dataframe(pd.DataFrame(cmp["itens"]), hide_index=True, width="stretch")
+            st.caption("Pontuam como acerto/erro: direção do cenário, faixa do cone, gatilhos (alvo ou stop) e níveis do cenário "
+                       "com prazo vencido. Alvos Fibonacci e S/R aparecem só como informação. É a conferência de UMA análise, "
+                       "não um backtest: poucos candles ou uma única amostra não provam que o método funciona.")
 
 st.caption("Ferramenta educacional, não é recomendação de investimento.")
