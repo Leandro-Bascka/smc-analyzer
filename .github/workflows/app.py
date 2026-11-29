@@ -10,6 +10,7 @@ import smc_engine as eng
 import smc_scanner as sc
 import smc_github as gh
 import smc_snapshot as snp
+import smc_imagens as imgs
 
 st.set_page_config(page_title="SMC Analyzer", layout="wide", page_icon="📈")
 
@@ -701,8 +702,14 @@ st.plotly_chart(fig, width='stretch', config=dict(
 # ------------------------------------------------------------
 # TABELAS
 # ------------------------------------------------------------
-t0, t1, t2, t3, t4 = st.tabs(["Caminho previsto", "Alvos Fibonacci", "Suportes e resistências projetados", "Histórico de gatilhos", "Verificação (print)"])
-with t0:
+ABAS = ["Caminho previsto", "Alvos Fibonacci", "Suportes e resistências projetados", "Histórico de gatilhos",
+        "Verificação (print)", "Comparar imagens"]
+# Seleção guardada no session_state (st.tabs volta para a 1a aba a cada envio de arquivo/recarga)
+st.session_state.setdefault("aba_sel", ABAS[0])
+if st.session_state["aba_sel"] not in ABAS:
+    st.session_state["aba_sel"] = ABAS[0]
+aba_sel = st.radio("Seção", ABAS, horizontal=True, key="aba_sel", label_visibility="collapsed")
+if aba_sel == ABAS[0]:
     m, al = fc["main"], fc["alt"]
     st.markdown(f"**Cenário principal: {'ALTA ▲' if m['dir'] == 'ALTA' else 'BAIXA ▼'}** — base: {m['motivo']}.")
     rows = [{"Etapa": i, "Data estimada": p[0].strftime("%d/%m/%Y"), "Preço": round(p[1], 2),
@@ -747,7 +754,7 @@ with t0:
         st.caption("Modelo 8.2 (EMAs 9/21/50/200, RSI, MACD, ADX, volume) é o que desenha o cone; 8.1 e 8 aparecem para comparação. "
                    "A faixa é ±1 desvio da volatilidade de 60 pregões. As probabilidades vêm da distribuição normal do drift; "
                    "não foram validadas por backtest aqui.")
-with t1:
+if aba_sel == ABAS[1]:
     if fib:
         st.caption(f"Perna de {fib['leg'].lower()}: mínima {fib['low']:.2f} → máxima {fib['high']:.2f} "
                    f"(últimos {R['params']['fib_window']} candles). Alvos: níveis Fibonacci "
@@ -763,14 +770,14 @@ with t1:
         st.caption(f"Referência estrutural: topo mais próximo {eu:.2f}" if eu else "")
         if ed:
             st.caption(f"Fundo estrutural mais próximo: {ed:.2f}")
-with t2:
+if aba_sel == ABAS[2]:
     rows = [{"Nível": lv["rot"], "Tipo": "Suporte" if lv["lado"] == "S" else "Resistência",
              "Preço": round(lv["preco"], 2), "Distância %": round((lv["preco"] / price - 1) * 100, 2),
              "Confluência SMC": lv["nome"], "Peso": round(lv["peso"], 1)} for lv in R["sr"]]
     st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
     st.caption("Níveis agrupam OB/Breaker ativos, FVG abertos, pools de liquidez, topos/fundos e coincidência com Fibonacci; "
                "ranqueados por peso e proximidade.")
-with t3:
+if aba_sel == ABAS[3]:
     rows = []
     for t in sorted(R["triggers"], key=lambda t: -t["idx"])[:40]:
         rows.append({"Data": t["data"].strftime("%d/%m/%Y"), "Há (candles)": t["ago"], "Direção": t["dir"],
@@ -782,7 +789,7 @@ with t3:
     st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
     st.caption("A coluna Situação apenas informa o que o preço fez após o gatilho; não é um backtest.")
 
-with t4:
+if aba_sel == ABAS[4]:
     st.markdown("**Conferir se a análise estava certa.** Compara o que o app previu num dia com os candles que vieram depois.")
     origem = st.radio("Origem do print", ["Voltar no tempo (replay)", "Arquivo de print salvo"], horizontal=True, key="ver_origem")
     snap_c, erro_c = None, None
@@ -832,5 +839,40 @@ with t4:
             st.caption("Pontuam como acerto/erro: direção do cenário, faixa do cone, gatilhos (alvo ou stop) e níveis do cenário "
                        "com prazo vencido. Alvos Fibonacci e S/R aparecem só como informação. É a conferência de UMA análise, "
                        "não um backtest: poucos candles ou uma única amostra não provam que o método funciona.")
+
+if aba_sel == ABAS[5]:
+    st.markdown("**Compare dois prints de imagem** do gráfico (PNG ou JPG, por exemplo os gerados pela câmera do gráfico).")
+    ca, cb = st.columns(2)
+    fa = ca.file_uploader("Antes (print mais antigo)", type=["png", "jpg", "jpeg", "webp"], key="img_a")
+    fb = cb.file_uploader("Depois (print mais recente)", type=["png", "jpg", "jpeg", "webp"], key="img_b")
+    if fa is not None and fb is not None:
+        try:
+            A, B = imgs.abrir(fa.getvalue()), imgs.abrir(fb.getvalue())
+        except Exception as ex:
+            st.error(f"Não consegui abrir uma das imagens: {ex}")
+            A = B = None
+        if A is not None:
+            modo_i = st.radio("Modo", ["Lado a lado", "Sobreposição", "Diferença"], horizontal=True, key="img_modo")
+            if imgs.tamanhos_diferentes(A, B):
+                st.warning(f"As imagens têm tamanhos diferentes ({A.width}×{A.height} e {B.width}×{B.height}). Na sobreposição "
+                           f"e na diferença a segunda é esticada ao tamanho da primeira, o que desalinha o gráfico. "
+                           f"Para comparar bem, gere os dois prints com o mesmo tamanho de tela e o mesmo zoom.")
+            if modo_i == "Lado a lado":
+                c1, c2 = st.columns(2)
+                c1.image(A, caption="Antes", width="stretch")
+                c2.image(B, caption="Depois", width="stretch")
+            elif modo_i == "Sobreposição":
+                alfa = st.slider("Mistura: 0 = só o Antes · 100 = só o Depois", 0, 100, 50, key="img_alpha")
+                st.image(imgs.misturar(A, B, alfa / 100), width="stretch")
+                st.caption("Arraste o controle para alternar entre os dois prints no mesmo lugar.")
+            else:
+                st.image(imgs.diferenca(A, B), width="stretch")
+                st.caption(f"Preto = igual; claro ou colorido = mudou. Cerca de {imgs.percentual_mudado(A, B):.1f}% da imagem mudou. "
+                           f"O candle novo aparece como a diferença no lado direito.")
+    elif fa is not None or fb is not None:
+        st.info("Falta enviar a segunda imagem.")
+    else:
+        st.info("Envie o print antigo e o novo. Para conferir acertos e erros automaticamente, use a aba **Verificação (print)** "
+                "com o arquivo .json.")
 
 st.caption("Ferramenta educacional, não é recomendação de investimento.")
