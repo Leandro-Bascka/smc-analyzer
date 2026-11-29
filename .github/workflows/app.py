@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -20,10 +22,112 @@ try:
 except Exception:
     _tema = st.get_option("theme.base") or "dark"
 DARK = _tema != "light"
+MAIN_C = "#00c853"             # cenario principal: verde
 if DARK:
     BG, GRID, FG, LABEL_BG, TEMPLATE, WM, OVL = "#0e1117", "#1f2430", "#cfd8dc", "rgba(20,20,20,.65)", "plotly_dark", "rgba(255,255,255,.07)", "#ffffff"
+    ALT_C = "#6b7a8a"          # cinza escuro, ainda visivel no fundo escuro
 else:
     BG, GRID, FG, LABEL_BG, TEMPLATE, WM, OVL = "#ffffff", "#e6e9ef", "#37474f", "rgba(255,255,255,.78)", "plotly_white", "rgba(0,0,0,.07)", "#000000"
+    ALT_C = "#546e7a"
+
+
+# ------------------------------------------------------------
+# PREFERENCIAS SALVAS NO APARELHO (localStorage do navegador)
+# ------------------------------------------------------------
+try:
+    from streamlit_js_eval import streamlit_js_eval
+    PREFS_ON = True
+except Exception:                           # sem o componente o app funciona, so nao lembra as escolhas
+    PREFS_ON = False
+
+PREF_KEYS = ["modo", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
+             "l_ant", "l_closed", "l_path", "l_cone", "l_proj", "l_fib", "l_fibgrid", "n_view", "max_zones",
+             "proj_days", "swing_n", "min_pts", "trig_days", "fib_window",
+             "scan_lista", "scan_extras", "scan_dist", "scan_dias", "scan_tipos", "scan_contra"]
+
+
+def prefs_load():
+    """Le as escolhas gravadas no navegador (1a execucao da sessao)."""
+    if st.session_state.get("_prefs_ok"):
+        return
+    if not PREFS_ON:
+        st.session_state["_prefs_ok"] = True
+        return
+    raw = streamlit_js_eval(js_expressions="(()=>{try{return localStorage.getItem('smc_prefs')||'{}'}catch(e){return '{}'}})()",
+                            key="ls_get")
+    if raw is None:                         # o navegador ainda nao respondeu
+        st.caption("Carregando suas preferências…")
+        if st.button("Continuar sem carregar"):
+            st.session_state["_prefs_ok"] = True
+            st.rerun()
+        st.stop()
+    try:
+        d = json.loads(raw)
+        d = d if isinstance(d, dict) else {}
+    except Exception:
+        d = {}
+    st.session_state["_prefs_cache"] = {k: v for k, v in d.items() if k in PREF_KEYS}
+    st.session_state["_prefs_saved"] = json.dumps(st.session_state["_prefs_cache"], sort_keys=True, ensure_ascii=False)
+    st.session_state["_prefs_ok"] = True
+
+
+def prefs_save():
+    """Grava no navegador quando alguma escolha mudou."""
+    if not PREFS_ON:
+        return
+    c = st.session_state.setdefault("_prefs_cache", {})
+    for k in PREF_KEYS:
+        if k in st.session_state:
+            c[k] = st.session_state[k]
+    s_ = json.dumps(c, sort_keys=True, ensure_ascii=False)
+    if s_ != st.session_state.get("_prefs_saved"):
+        st.session_state["_prefs_saved"] = s_
+        n_ = st.session_state["_prefs_n"] = st.session_state.get("_prefs_n", 0) + 1
+        # want_output=False: so grava, nao devolve valor => nao dispara nova execucao do script
+        # (a nova execucao concorrente fazia a tela perder os valores iniciais dos widgets)
+        streamlit_js_eval(js_expressions="(()=>{try{localStorage.setItem('smc_prefs'," + json.dumps(s_) + ")}catch(e){}})()",
+                          want_output=False, key=f"ls_set_{n_}")
+
+
+def _init(key, default, ok):
+    """Define o valor inicial do widget: o salvo no aparelho (se valido) ou o padrao."""
+    if key not in st.session_state:
+        v = st.session_state.get("_prefs_cache", {}).get(key, default)
+        try:
+            v = v if ok(v) else default
+        except Exception:
+            v = default
+        st.session_state[key] = v
+
+
+def p_check(box, label, key, default):
+    _init(key, default, lambda v: isinstance(v, bool))
+    return box.checkbox(label, key=key)
+
+
+def p_slider(box, label, key, lo, hi, default, step=1):
+    _init(key, default, lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi)
+    return box.slider(label, lo, hi, step=step, key=key)
+
+
+def p_radio(box, label, key, options, default, **kw):
+    _init(key, default, lambda v: v in options)
+    return box.radio(label, options, key=key, **kw)
+
+
+def p_select(box, label, key, options, default):
+    _init(key, default, lambda v: v in options)
+    return box.selectbox(label, options, key=key)
+
+
+def p_text(box, label, key, default, area=False, **kw):
+    _init(key, default, lambda v: isinstance(v, str))
+    return (box.text_area if area else box.text_input)(label, key=key, **kw)
+
+
+def p_multi(box, label, key, options, default):
+    _init(key, default, lambda v: isinstance(v, list) and all(x in options for x in v))
+    return box.multiselect(label, options, key=key)
 
 
 # ------------------------------------------------------------
@@ -63,12 +167,14 @@ def render_scanner():
                "poucos % de uma zona de entrada (OB, Breaker ou FVG ativos, a favor da estrutura).")
     sb = st.sidebar
     fonte_s = sb.radio("Fonte do scan", ["Yahoo Finance", "Demo (sintético)"], key="scan_fonte")
-    lista = sb.radio("Universo", [f"Principais ({len(sc.B3_LIQUIDAS)})", f"Ampla ({len(sc.B3_AMPLA)})"], key="scan_lista")
-    extras = sb.text_area("Tickers extras (espaço ou vírgula)", "", key="scan_extras", placeholder="Ex.: BOVA11 SMAL11")
-    max_dist = sb.slider("Distância máxima até a zona (%)", 1.0, 10.0, 5.0, 0.5, key="scan_dist") / 100
-    dias = sb.slider("Gatilho: até N candles atrás", 1, 10, 3, key="scan_dias")
-    tipos = sb.multiselect("Tipos de gatilho", ["Confirmado", "Antecipado"], ["Confirmado", "Antecipado"], key="scan_tipos")
-    contra = sb.checkbox("Incluir zonas contra a tendência", False, key="scan_contra")
+    _ops = [f"Principais ({len(sc.B3_LIQUIDAS)})", f"Ampla ({len(sc.B3_AMPLA)})"]
+    lista = p_radio(sb, "Universo", "scan_lista", _ops, _ops[0])
+    extras = p_text(sb, "Tickers extras (espaço ou vírgula)", "scan_extras", "", area=True, placeholder="Ex.: BOVA11 SMAL11")
+    max_dist = p_slider(sb, "Distância máxima até a zona (%)", "scan_dist", 1.0, 10.0, 5.0, 0.5) / 100
+    dias = p_slider(sb, "Gatilho: até N candles atrás", "scan_dias", 1, 10, 3)
+    tipos = p_multi(sb, "Tipos de gatilho", "scan_tipos", ["Confirmado", "Antecipado"], ["Confirmado", "Antecipado"])
+    contra = p_check(sb, "Incluir zonas contra a tendência", "scan_contra", False)
+    prefs_save()
     rodar = sb.button("Escanear", type="primary", width="stretch")
 
     if rodar:
@@ -178,25 +284,25 @@ def render_github_panel():
 # SIDEBAR
 # ------------------------------------------------------------
 st.sidebar.title("SMC Analyzer")
+prefs_load()
 _pend = st.session_state.pop("_abrir_pendente", None)
 if _pend:                                   # veio de um clique no scanner
     st.session_state["modo"] = "Análise individual"
     st.session_state["fonte"] = "Yahoo Finance"
     st.session_state["ticker"] = _pend if any(c in _pend for c in "-=.") else _pend + ".SA"
-modo = st.sidebar.radio("Modo", ["Análise individual", "Scanner B3"], key="modo")
+modo = p_radio(st.sidebar, "Modo", "modo", ["Análise individual", "Scanner B3"], "Análise individual")
 render_github_panel()
 if modo == "Scanner B3":
     render_scanner()
     st.stop()
-fonte = st.sidebar.radio("Fonte de dados", ["Yahoo Finance", "Arquivo CSV", "Demo (sintético)"], key="fonte")
+fonte = p_radio(st.sidebar, "Fonte de dados", "fonte", ["Yahoo Finance", "Arquivo CSV", "Demo (sintético)"], "Yahoo Finance")
 df_raw = None
 if fonte == "Yahoo Finance":
-    st.session_state.setdefault("ticker", "PETR4.SA")
-    ticker = st.sidebar.text_input("Ticker", key="ticker",
-                                   help="Ex.: PETR4.SA, VALE3.SA, AAPL, BTC-USD, EURUSD=X")
+    ticker = p_text(st.sidebar, "Ticker", "ticker", "PETR4.SA",
+                    help="Ex.: PETR4.SA, VALE3.SA, AAPL, BTC-USD, EURUSD=X")
     c1, c2 = st.sidebar.columns(2)
-    period = c1.selectbox("Período", ["1y", "2y", "3y", "5y"], index=1)
-    interval = c2.selectbox("Intervalo", ["1d", "1wk"], index=0)
+    period = p_select(c1, "Período", "per", ["1y", "2y", "3y", "5y"], "2y")
+    interval = p_select(c2, "Intervalo", "intv", ["1d", "1wk"], "1d")
     try:
         df_raw = load_yf(ticker.strip(), period, interval)
     except Exception as e:
@@ -210,30 +316,32 @@ else:
     st.sidebar.info("Dados sintéticos, apenas para demonstração.")
 
 st.sidebar.markdown("### Camadas do gráfico")
-show_struct = st.sidebar.checkbox("BOS / CHoCH", True)
-show_ob = st.sidebar.checkbox("Order Blocks / Breakers", True)
-show_fvg = st.sidebar.checkbox("Fair Value Gaps", True)
-show_liq = st.sidebar.checkbox("Liquidez (BSL/SSL) e Sweeps", True)
-show_swings = st.sidebar.checkbox("Swings (HH/HL/LH/LL)", False)
-show_trig = st.sidebar.checkbox("Gatilhos de entrada", True)
-show_ant = st.sidebar.checkbox("  incluir antecipados antigos", False)
-show_closed = st.sidebar.checkbox("  mostrar gatilhos encerrados (alvo/stop)", False)
-show_path = st.sidebar.checkbox("Caminho previsto (cenários SMC)", True)
-show_cone = st.sidebar.checkbox("Cone de projeção estatística (5–30 pregões)", True)
-show_proj = st.sidebar.checkbox("Projeção 30 dias (S/R SMC)", True)
-show_fib = st.sidebar.checkbox("Alvos Fibonacci", True)
-show_fibgrid = st.sidebar.checkbox("Todos os níveis Fibonacci", False)
+show_struct = p_check(st.sidebar, "BOS / CHoCH", "l_struct", True)
+show_ob = p_check(st.sidebar, "Order Blocks / Breakers", "l_ob", True)
+show_fvg = p_check(st.sidebar, "Fair Value Gaps", "l_fvg", True)
+show_liq = p_check(st.sidebar, "Liquidez (BSL/SSL) e Sweeps", "l_liq", True)
+show_swings = p_check(st.sidebar, "Swings (HH/HL/LH/LL)", "l_swings", False)
+show_trig = p_check(st.sidebar, "Gatilhos de entrada", "l_trig", True)
+show_ant = p_check(st.sidebar, "  incluir antecipados antigos", "l_ant", False)
+show_closed = p_check(st.sidebar, "  mostrar gatilhos encerrados (alvo/stop)", "l_closed", False)
+show_path = p_check(st.sidebar, "Caminho previsto (cenários SMC)", "l_path", True)
+show_cone = p_check(st.sidebar, "Cone de projeção estatística (5–30 pregões)", "l_cone", True)
+show_proj = p_check(st.sidebar, "Projeção 30 dias (S/R SMC)", "l_proj", False)
+show_fib = p_check(st.sidebar, "Alvos Fibonacci", "l_fib", True)
+show_fibgrid = p_check(st.sidebar, "Todos os níveis Fibonacci", "l_fibgrid", False)
 
 st.sidebar.markdown("### Visualização")
-n_view = st.sidebar.slider("Candles exibidos", 60, 400, 150, 10)
-max_zones = st.sidebar.slider("Máx. zonas por tipo (menos poluição)", 1, 8, 3)
-proj_days = st.sidebar.slider("Projeção (dias corridos)", 10, 60, 30)
+n_view = p_slider(st.sidebar, "Candles exibidos", "n_view", 60, 400, 150, 10)
+max_zones = p_slider(st.sidebar, "Máx. zonas por tipo (menos poluição)", "max_zones", 1, 8, 3)
+proj_days = p_slider(st.sidebar, "Projeção (dias corridos)", "proj_days", 10, 60, 30)
 
 with st.sidebar.expander("Parâmetros SMC"):
-    swing_n = st.slider("Janela de swing", 2, 6, 3)
-    min_pts = st.slider("Pontuação mínima (confirmado)", 20, 70, 40)
-    trig_days = st.slider("Gatilhos: até N candles atrás", 1, 10, 3)
-    fib_window = st.slider("Janela da perna Fibonacci", 30, 250, 90, 10)
+    swing_n = p_slider(st, "Janela de swing", "swing_n", 2, 6, 3)
+    min_pts = p_slider(st, "Pontuação mínima (confirmado)", "min_pts", 20, 70, 40)
+    trig_days = p_slider(st, "Gatilhos: até N candles atrás", "trig_days", 1, 10, 3)
+    fib_window = p_slider(st, "Janela da perna Fibonacci", "fib_window", 30, 250, 90, 10)
+
+prefs_save()
 
 if df_raw is None or len(df_raw) == 0:
     if fonte == "Yahoo Finance":
@@ -349,8 +457,15 @@ def hline(x0, x1, y, color, dash="solid", width=1):
                        line=dict(color=color, width=width, dash=dash)))
 
 
+def setas(t):
+    """Pinta as setas dos rotulos: ↑/▲ verde, ↓/▼ vermelho."""
+    for a_, c_ in (("↑", UP), ("▲", UP), ("↓", DN), ("▼", DN)):
+        t = t.replace(a_, f'<span style="color:{c_}">{a_}</span>')
+    return t
+
+
 def label(x, y, text, color, xanchor="left", size=10, bg=True):
-    annots.append(dict(x=x, y=y, xref="x", yref="y", text=text, showarrow=False,
+    annots.append(dict(x=x, y=y, xref="x", yref="y", text=setas(text), showarrow=False,
                        xanchor=xanchor, yanchor="middle", font=dict(color=color, size=size),
                        bgcolor=LABEL_BG if bg else None, borderpad=1))
 
@@ -411,7 +526,7 @@ if show_fvg:
         col = "#66bb6a" if f["tipo"] == "BULL" else "#ff7043"
         x0 = X(max(f["start"], v0))
         rect(x0, x_last, f["lo"], f["hi"], col, 0.22)
-        label(x0, (f["lo"] + f["hi"]) / 2, "FVG", col, "left", 8, bg=False)
+        label(x0, (f["lo"] + f["hi"]) / 2, "FVG" + ("↑" if f["tipo"] == "BULL" else "↓"), col, "left", 9, bg=False)
 
 # Liquidez
 if show_liq:
@@ -498,12 +613,12 @@ if show_proj:
 
 # Caminho previsto (cenarios)
 if show_path:
-    for key, cor, dash, w, nome in (("alt", GREY, "dot", 2, "Cenário alternativo"),
+    for key, cor, dash, w, nome in (("alt", ALT_C, "dot", 2.5, "Cenário alternativo"),
                                     ("main", None, "solid", 3.5, "Cenário principal")):
         sc = fc[key]
         if len(sc["pts"]) < 2:
             continue
-        c_ = cor or (UP if sc["dir"] == "ALTA" else DN)
+        c_ = cor or MAIN_C
         seta = "▲" if sc["dir"] == "ALTA" else "▼"
         fig.add_trace(go.Scatter(
             x=[p[0] for p in sc["pts"]], y=[p[1] for p in sc["pts"]], mode="lines+markers",
@@ -709,7 +824,7 @@ with t4:
             m3.metric("Variação real", f"{cmp['ret'] * 100:+.2f}%")
             tot = cmp["ok"] + cmp["erro"]
             m4.metric("Acertos / erros", f"{cmp['ok']} / {cmp['erro']}" + (f" ({cmp['ok'] / tot * 100:.0f}%)" if tot else ""))
-            figc = snp.figura(df, snap_c, cmp, dict(UP=UP, DN=DN, FG=FG, BG=BG, GRID=GRID, TEMPLATE=TEMPLATE))
+            figc = snp.figura(df, snap_c, cmp, dict(UP=UP, DN=DN, FG=FG, BG=BG, GRID=GRID, TEMPLATE=TEMPLATE, MAIN=MAIN_C, ALT=ALT_C))
             figc.add_annotation(text=f"<b>{ativo_nome}</b>", xref="paper", yref="paper", x=0.4, y=0.55, showarrow=False,
                                 font=dict(size=90, color=WM))
             st.plotly_chart(figc, width="stretch", config=dict(scrollZoom=True, displaylogo=False))

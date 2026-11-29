@@ -46,6 +46,7 @@ jobs:
           python - <<'PY'
           from streamlit.testing.v1 import AppTest
           at = AppTest.from_file("app.py", default_timeout=120)
+          at.session_state["_prefs_ok"] = True      # pula a leitura das preferências do navegador
           at.session_state["fonte"] = "Demo (sintético)"
           at.run()
           assert not at.exception, [e.value for e in at.exception]
