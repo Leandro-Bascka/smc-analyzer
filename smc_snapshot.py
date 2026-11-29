@@ -190,12 +190,12 @@ def figura(df: pd.DataFrame, snap: dict, cmp: dict, tema: dict, altura=620) -> g
                                  hoverinfo="skip"))
         fig.add_trace(go.Scatter(x=xs, y=[snap["price"]] + [c["base"] for c in cone], mode="lines+markers",
                                  line=dict(color="#b39ddb", width=2.5, dash="dash"), name="Preço base previsto"))
-    for key, cor, dash, w, nome in (("alt", "#90a4ae", "dot", 2, "Cenário alternativo"),
+    for key, cor, dash, w, nome in (("alt", tema.get("ALT", "#90a4ae"), "dot", 2.5, "Cenário alternativo"),
                                     ("main", None, "solid", 3, "Cenário principal previsto")):
         sc = snap["cenario"][key]
         if len(sc["pts"]) < 2:
             continue
-        c_ = cor or (UP if sc["dir"] == "ALTA" else DN)
+        c_ = cor or tema.get("MAIN", UP)
         fig.add_trace(go.Scatter(x=[pd.Timestamp(p[0]) for p in sc["pts"]], y=[p[1] for p in sc["pts"]],
                                  mode="lines+markers", line=dict(color=c_, width=w, dash=dash), name=nome))
         x_end = max(x_end, pd.Timestamp(sc["pts"][-1][0]))

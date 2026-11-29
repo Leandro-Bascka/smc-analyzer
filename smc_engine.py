@@ -644,17 +644,23 @@ def forecast_paths(df, atr, trend, ev, sr, fib, triggers, proj_days=30, speed_at
                 out.append(p)
         return out[:4]
 
+    def util(d):
+        """Em serie diaria, joga fim de semana para a segunda-feira (o grafico oculta sabado/domingo
+        e descartaria o ponto, deixando a linha do cenario incompleta)."""
+        d = pd.Timestamp(d).normalize()
+        return d + pd.offsets.BDay(0) if cal == 1.0 else d
+
     def trilha(direcao):
         pts, cur, dias = [(x0, price)], price, 0.0
         for lv in niveis(direcao):
             d = abs(lv - cur) / (speed_atr * a) * cand_cal
             if dias + d > proj_days:
                 frac = (proj_days - dias) / d if d > 0 else 0
-                pts.append((x0 + pd.Timedelta(days=proj_days), cur + (lv - cur) * frac))
+                pts.append((util(x0 + pd.Timedelta(days=proj_days)), cur + (lv - cur) * frac))
                 return pts
             dias += d
             cur = lv
-            pts.append((x0 + pd.Timedelta(days=dias), lv))
+            pts.append((util(x0 + pd.Timedelta(days=dias)), lv))
         return pts
 
     alt = "BAIXA" if main == "ALTA" else "ALTA"
