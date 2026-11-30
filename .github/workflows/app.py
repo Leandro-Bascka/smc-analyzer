@@ -42,7 +42,7 @@ try:
 except Exception:                           # sem o componente o app funciona, so nao lembra as escolhas
     PREFS_ON = False
 
-PREF_KEYS = ["modo", "metodo", "ma_tipo", "l_mm", "l_mm_smc", "l_cruz", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
+PREF_KEYS = ["modo", "metodo", "ma_tipo", "mm1", "mm2", "mm3", "mm4", "rsi_n", "rsi_sobrev", "rsi_sobrec", "rsi_c_lo", "rsi_c_hi", "macd_r", "macd_l", "macd_s", "filtro_mm", "l_mm", "l_mm_smc", "l_cruz", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
              "l_ant", "l_closed", "l_path", "l_cone", "l_proj", "l_fib", "l_fibgrid", "n_view", "max_zones",
              "proj_days", "swing_n", "min_pts", "trig_days", "fib_window",
              "scan_lista", "scan_extras", "scan_dist", "scan_dias", "scan_tipos", "scan_contra"]
@@ -297,6 +297,35 @@ METODOS = ["SMC (Smart Money)", "Técnica (MM 9/21/50/200 + MACD + RSI)"]
 metodo_sel = p_radio(st.sidebar, "Metodologia", "metodo", METODOS, METODOS[0])
 TECNICA = metodo_sel == METODOS[1]
 MET_P = {"metodo": "tecnica"} if TECNICA else {}
+if TECNICA:
+    with st.sidebar.expander("Indicadores: médias, RSI e MACD", expanded=False):
+        st.caption("Vale na hora para a análise do ativo. No Scanner B3, vale na próxima vez que clicar em Escanear.")
+        ma_tipo = p_select(st, "Tipo das médias móveis", "ma_tipo", tec.TIPOS_MM, tec.TIPOS_MM[0])
+        st.markdown("**Médias móveis (períodos)**")
+        _c = st.columns(4)
+        mm1 = p_slider(_c[0], "MM 1", "mm1", 2, 60, 9)
+        mm2 = p_slider(_c[1], "MM 2", "mm2", 3, 100, 21)
+        mm3 = p_slider(_c[2], "MM 3", "mm3", 5, 150, 50)
+        mm4 = p_slider(_c[3], "MM 4", "mm4", 20, 400, 200)
+        st.markdown("**RSI**")
+        rsi_n = p_slider(st, "Período do RSI", "rsi_n", 2, 30, 14)
+        rsi_sobrev = p_slider(st, "Sobrevenda (abaixo de)", "rsi_sobrev", 10, 45, 30)
+        rsi_sobrec = p_slider(st, "Sobrecompra (acima de)", "rsi_sobrec", 55, 90, 70)
+        rsi_c_lo = p_slider(st, "Compra confirmada: RSI mínimo", "rsi_c_lo", 30, 60, 45)
+        rsi_c_hi = p_slider(st, "Compra confirmada: RSI máximo", "rsi_c_hi", 60, 90, 75)
+        st.caption(f"Venda confirmada usa a faixa espelhada: {100 - rsi_c_hi} a {100 - rsi_c_lo}.")
+        st.markdown("**MACD**")
+        macd_r = p_slider(st, "Média rápida", "macd_r", 3, 30, 12)
+        macd_l = p_slider(st, "Média lenta", "macd_l", 10, 60, 26)
+        macd_s = p_slider(st, "Linha de sinal", "macd_s", 3, 20, 9)
+        filtro_mm = p_select(st, "Filtro de lado (confirmado)", "filtro_mm", tec.FILTROS, tec.FILTROS[0])
+    _ok = mm1 < mm2 < mm3 < mm4 and macd_r < macd_l and rsi_c_lo < rsi_c_hi
+    if not _ok:
+        st.sidebar.warning("Confira: médias em ordem crescente, MACD rápida < lenta e RSI mínimo < máximo. Usando os padrões.")
+    MET_P.update(tec.PADRAO if not _ok else dict(
+        mm_periodos=(mm1, mm2, mm3, mm4), rsi_n=rsi_n, rsi_sobrev=rsi_sobrev, rsi_sobrec=rsi_sobrec,
+        rsi_c_lo=rsi_c_lo, rsi_c_hi=rsi_c_hi, macd_r=macd_r, macd_l=macd_l, macd_s=macd_s, filtro_mm=filtro_mm))
+    MET_P["ma_tipo"] = ma_tipo
 NOME_MET = "Técnica" if TECNICA else "SMC"
 render_github_panel()
 if modo == "Scanner B3":
@@ -324,11 +353,11 @@ else:
 
 st.sidebar.markdown("### Camadas do gráfico")
 if TECNICA:
-    show_mm = p_check(st.sidebar, "Médias móveis (9/21/50/200)", "l_mm", True)
+    show_mm = p_check(st.sidebar, "Médias móveis", "l_mm", True)
     show_cruz = p_check(st.sidebar, "Marcar cruzamentos (MM e MACD)", "l_cruz", True)
     show_struct = show_ob = show_fvg = show_liq = False
 else:
-    show_mm = p_check(st.sidebar, "Médias móveis (9/21/50/200)", "l_mm_smc", False)
+    show_mm = p_check(st.sidebar, "Médias móveis", "l_mm_smc", False)
     show_cruz = False
     show_struct = p_check(st.sidebar, "BOS / CHoCH", "l_struct", True)
     show_ob = p_check(st.sidebar, "Order Blocks / Breakers", "l_ob", True)
@@ -351,7 +380,7 @@ proj_days = p_slider(st.sidebar, "Projeção (dias corridos)", "proj_days", 10, 
 
 with st.sidebar.expander(f"Parâmetros {NOME_MET}"):
     if TECNICA:
-        ma_tipo = p_select(st, "Tipo das médias móveis", "ma_tipo", tec.TIPOS_MM, tec.TIPOS_MM[0])
+        st.caption("Médias, RSI e MACD: veja o quadro 'Indicadores' acima.")
     swing_n = p_slider(st, "Janela de swing", "swing_n", 2, 6, 3)
     min_pts = p_slider(st, "Pontuação mínima (confirmado)", "min_pts", 20, 70, 40)
     trig_days = p_slider(st, "Gatilhos: até N candles atrás", "trig_days", 1, 10, 3)
@@ -369,10 +398,8 @@ if df_raw is None or len(df_raw) == 0:
 
 params = dict(swing_left=swing_n, swing_right=swing_n, min_pts=min_pts,
               trigger_lookback=trig_days, fib_window=fib_window, proj_days=proj_days, **MET_P)
-if TECNICA:
-    params["ma_tipo"] = ma_tipo
-    if len(df_raw) < 210:
-        st.warning("Histórico com menos de 210 candles: a média de 200 ainda não existe e fica de fora da análise.")
+if TECNICA and len(df_raw) < MET_P.get("mm_periodos", (9, 21, 50, 200))[3] + 10:
+    st.warning("Histórico curto: a média mais longa ainda não existe e fica de fora da análise.")
 try:
     R = run(df_raw, params)
 except Exception as e:
@@ -500,11 +527,11 @@ def zone_d(lo, hi):
 
 # Médias móveis e cruzamentos
 IND = R.get("ind") or tec.indicadores(df)
-MM_COR = {9: "#fdd835", 21: "#fb8c00", 50: "#42a5f5", 200: "#ab47bc"}
+MM_CORES = ["#fdd835", "#fb8c00", "#42a5f5", "#ab47bc"]
 if show_mm:
-    for k_, s_ in IND["ma"].items():
+    for i_, (k_, s_) in enumerate(IND["ma"].items()):
         fig.add_trace(go.Scatter(x=vis.index, y=s_.iloc[v0:], mode="lines", name=f"MM{k_}",
-                                 line=dict(color=MM_COR[k_], width=1.6 if k_ < 50 else 2.2),
+                                 line=dict(color=MM_CORES[i_], width=1.6 if i_ < 2 else 2.2),
                                  hovertemplate=f"MM{k_}: %{{y:.2f}}<extra></extra>"), row=1, col=1)
 if show_cruz:
     for c in [x_ for x_ in R.get("cruzamentos", []) if x_["idx"] >= v0][-10:]:
@@ -914,8 +941,9 @@ if aba_sel == ABAS[5]:
 st.caption("Ferramenta educacional, não é recomendação de investimento.")
 
 if aba_sel == ABAS[6]:
-    st.markdown("**MACD (12, 26, 9) e RSI (14)** com os últimos candles exibidos. "
-                "Cruzamentos de MM 9/21 e do MACD entram como gatilhos na metodologia Técnica.")
+    _p = R["params"] if TECNICA else {}
+    st.markdown(f"**MACD ({_p.get('macd_r', 12)}, {_p.get('macd_l', 26)}, {_p.get('macd_s', 9)}) e RSI ({_p.get('rsi_n', 14)})** "
+                "com os últimos candles exibidos. Cruzamentos das duas primeiras médias e do MACD entram como gatilhos na metodologia Técnica.")
     xi = df.index[v0:]
     f2 = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.5, 0.5], vertical_spacing=0.06,
                        subplot_titles=("MACD", "RSI"))
@@ -924,7 +952,7 @@ if aba_sel == ABAS[6]:
     f2.add_trace(go.Scatter(x=xi, y=IND["macd"].iloc[v0:], name="MACD", line=dict(color="#42a5f5", width=1.6)), row=1, col=1)
     f2.add_trace(go.Scatter(x=xi, y=IND["sig"].iloc[v0:], name="Sinal", line=dict(color="#fb8c00", width=1.6)), row=1, col=1)
     f2.add_trace(go.Scatter(x=xi, y=IND["rsi"].iloc[v0:], name="RSI", line=dict(color="#ab47bc", width=1.8)), row=2, col=1)
-    for y_, c_ in ((70, DN), (50, GREY), (30, UP)):
+    for y_, c_ in ((_p.get("rsi_sobrec", 70), DN), (50, GREY), (_p.get("rsi_sobrev", 30), UP)):
         f2.add_hline(y=y_, line_dash="dot", line_color=c_, opacity=.6, row=2, col=1)
     f2.update_yaxes(range=[0, 100], row=2, col=1)
     f2.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])] if not weekly else [])
