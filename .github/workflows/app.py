@@ -11,6 +11,7 @@ import smc_scanner as sc
 import smc_github as gh
 import smc_snapshot as snp
 import smc_imagens as imgs
+import smc_tecnico as tec
 
 st.set_page_config(page_title="SMC Analyzer", layout="wide", page_icon="📈")
 
@@ -41,7 +42,7 @@ try:
 except Exception:                           # sem o componente o app funciona, so nao lembra as escolhas
     PREFS_ON = False
 
-PREF_KEYS = ["modo", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
+PREF_KEYS = ["modo", "metodo", "ma_tipo", "l_mm", "l_mm_smc", "l_cruz", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
              "l_ant", "l_closed", "l_path", "l_cone", "l_proj", "l_fib", "l_fibgrid", "n_view", "max_zones",
              "proj_days", "swing_n", "min_pts", "trig_days", "fib_window",
              "scan_lista", "scan_extras", "scan_dist", "scan_dias", "scan_tipos", "scan_contra"]
@@ -186,7 +187,7 @@ def render_scanner():
             dados, falhas = load_batch(tuple(tk), "2y")
         else:
             dados, falhas = sc.synthetic_batch(tk[:60])
-        res, erros = sc.scan_all(dados, {}, dias, max_dist, contra,
+        res, erros = sc.scan_all(dados, dict(MET_P), dias, max_dist, contra,
                                  progress=lambda f, t: barra.progress(f, text=f"Analisando {t}"))
         barra.empty()
         ultimo = max((d.index[-1] for d in dados.values()), default=None)
@@ -284,7 +285,7 @@ def render_github_panel():
 # ------------------------------------------------------------
 # SIDEBAR
 # ------------------------------------------------------------
-st.sidebar.title("SMC Analyzer")
+st.sidebar.title("Analisador de Mercado")
 prefs_load()
 _pend = st.session_state.pop("_abrir_pendente", None)
 if _pend:                                   # veio de um clique no scanner
@@ -292,6 +293,11 @@ if _pend:                                   # veio de um clique no scanner
     st.session_state["fonte"] = "Yahoo Finance"
     st.session_state["ticker"] = _pend if any(c in _pend for c in "-=.") else _pend + ".SA"
 modo = p_radio(st.sidebar, "Modo", "modo", ["Análise individual", "Scanner B3"], "Análise individual")
+METODOS = ["SMC (Smart Money)", "Técnica (MM 9/21/50/200 + MACD + RSI)"]
+metodo_sel = p_radio(st.sidebar, "Metodologia", "metodo", METODOS, METODOS[0])
+TECNICA = metodo_sel == METODOS[1]
+MET_P = {"metodo": "tecnica"} if TECNICA else {}
+NOME_MET = "Técnica" if TECNICA else "SMC"
 render_github_panel()
 if modo == "Scanner B3":
     render_scanner()
@@ -317,17 +323,24 @@ else:
     st.sidebar.info("Dados sintéticos, apenas para demonstração.")
 
 st.sidebar.markdown("### Camadas do gráfico")
-show_struct = p_check(st.sidebar, "BOS / CHoCH", "l_struct", True)
-show_ob = p_check(st.sidebar, "Order Blocks / Breakers", "l_ob", True)
-show_fvg = p_check(st.sidebar, "Fair Value Gaps", "l_fvg", True)
-show_liq = p_check(st.sidebar, "Liquidez (BSL/SSL) e Sweeps", "l_liq", True)
+if TECNICA:
+    show_mm = p_check(st.sidebar, "Médias móveis (9/21/50/200)", "l_mm", True)
+    show_cruz = p_check(st.sidebar, "Marcar cruzamentos (MM e MACD)", "l_cruz", True)
+    show_struct = show_ob = show_fvg = show_liq = False
+else:
+    show_mm = p_check(st.sidebar, "Médias móveis (9/21/50/200)", "l_mm_smc", False)
+    show_cruz = False
+    show_struct = p_check(st.sidebar, "BOS / CHoCH", "l_struct", True)
+    show_ob = p_check(st.sidebar, "Order Blocks / Breakers", "l_ob", True)
+    show_fvg = p_check(st.sidebar, "Fair Value Gaps", "l_fvg", True)
+    show_liq = p_check(st.sidebar, "Liquidez (BSL/SSL) e Sweeps", "l_liq", True)
 show_swings = p_check(st.sidebar, "Swings (HH/HL/LH/LL)", "l_swings", False)
 show_trig = p_check(st.sidebar, "Gatilhos de entrada", "l_trig", True)
 show_ant = p_check(st.sidebar, "  incluir antecipados antigos", "l_ant", False)
 show_closed = p_check(st.sidebar, "  mostrar gatilhos encerrados (alvo/stop)", "l_closed", False)
-show_path = p_check(st.sidebar, "Caminho previsto (cenários SMC)", "l_path", True)
+show_path = p_check(st.sidebar, f"Caminho previsto (cenários {NOME_MET})", "l_path", True)
 show_cone = p_check(st.sidebar, "Cone de projeção estatística (5–30 pregões)", "l_cone", True)
-show_proj = p_check(st.sidebar, "Projeção 30 dias (S/R SMC)", "l_proj", False)
+show_proj = p_check(st.sidebar, f"Projeção 30 dias (S/R {NOME_MET})", "l_proj", False)
 show_fib = p_check(st.sidebar, "Alvos Fibonacci", "l_fib", True)
 show_fibgrid = p_check(st.sidebar, "Todos os níveis Fibonacci", "l_fibgrid", False)
 
@@ -336,7 +349,9 @@ n_view = p_slider(st.sidebar, "Candles exibidos", "n_view", 60, 400, 150, 10)
 max_zones = p_slider(st.sidebar, "Máx. zonas por tipo (menos poluição)", "max_zones", 1, 8, 3)
 proj_days = p_slider(st.sidebar, "Projeção (dias corridos)", "proj_days", 10, 60, 30)
 
-with st.sidebar.expander("Parâmetros SMC"):
+with st.sidebar.expander(f"Parâmetros {NOME_MET}"):
+    if TECNICA:
+        ma_tipo = p_select(st, "Tipo das médias móveis", "ma_tipo", tec.TIPOS_MM, tec.TIPOS_MM[0])
     swing_n = p_slider(st, "Janela de swing", "swing_n", 2, 6, 3)
     min_pts = p_slider(st, "Pontuação mínima (confirmado)", "min_pts", 20, 70, 40)
     trig_days = p_slider(st, "Gatilhos: até N candles atrás", "trig_days", 1, 10, 3)
@@ -353,7 +368,11 @@ if df_raw is None or len(df_raw) == 0:
     st.stop()
 
 params = dict(swing_left=swing_n, swing_right=swing_n, min_pts=min_pts,
-              trigger_lookback=trig_days, fib_window=fib_window, proj_days=proj_days)
+              trigger_lookback=trig_days, fib_window=fib_window, proj_days=proj_days, **MET_P)
+if TECNICA:
+    params["ma_tipo"] = ma_tipo
+    if len(df_raw) < 210:
+        st.warning("Histórico com menos de 210 candles: a média de 200 ainda não existe e fica de fora da análise.")
 try:
     R = run(df_raw, params)
 except Exception as e:
@@ -393,7 +412,7 @@ def X(i):
 # ------------------------------------------------------------
 # CABEÇALHO: GATILHOS RECENTES
 # ------------------------------------------------------------
-st.title("Análise SMC")
+st.title("Análise Técnica (MM + MACD + RSI)" if TECNICA else "Análise SMC")
 tr = R["trend"][-1]
 cA, cB, cC, cD = st.columns(4)
 cA.metric("Último preço", f"{price:,.2f}")
@@ -478,6 +497,23 @@ def near(lo, hi, k=6.0):
 def zone_d(lo, hi):
     return eng.zone_dist(lo, hi, price)
 
+
+# Médias móveis e cruzamentos
+IND = R.get("ind") or tec.indicadores(df)
+MM_COR = {9: "#fdd835", 21: "#fb8c00", 50: "#42a5f5", 200: "#ab47bc"}
+if show_mm:
+    for k_, s_ in IND["ma"].items():
+        fig.add_trace(go.Scatter(x=vis.index, y=s_.iloc[v0:], mode="lines", name=f"MM{k_}",
+                                 line=dict(color=MM_COR[k_], width=1.6 if k_ < 50 else 2.2),
+                                 hovertemplate=f"MM{k_}: %{{y:.2f}}<extra></extra>"), row=1, col=1)
+if show_cruz:
+    for c in [x_ for x_ in R.get("cruzamentos", []) if x_["idx"] >= v0][-10:]:
+        up_ = c["dir"] == "ALTA"
+        fig.add_trace(go.Scatter(x=[df.index[c["idx"]]], y=[df["Low"].iloc[c["idx"]] if up_ else df["High"].iloc[c["idx"]]],
+                                 mode="markers+text", text=[c["nome"]], textposition="bottom center" if up_ else "top center",
+                                 textfont=dict(size=9, color=UP if up_ else DN),
+                                 marker=dict(symbol="triangle-up" if up_ else "triangle-down", size=9, color=UP if up_ else DN),
+                                 showlegend=False, hoverinfo="skip"), row=1, col=1)
 
 # Swings
 if show_swings:
@@ -703,7 +739,7 @@ st.plotly_chart(fig, width='stretch', config=dict(
 # TABELAS
 # ------------------------------------------------------------
 ABAS = ["Caminho previsto", "Alvos Fibonacci", "Suportes e resistências projetados", "Histórico de gatilhos",
-        "Verificação (print)", "Comparar imagens"]
+        "Verificação (print)", "Comparar imagens", "Indicadores (MM/MACD/RSI)"]
 # Seleção guardada no session_state (st.tabs volta para a 1a aba a cada envio de arquivo/recarga)
 st.session_state.setdefault("aba_sel", ABAS[0])
 if st.session_state["aba_sel"] not in ABAS:
@@ -773,7 +809,7 @@ if aba_sel == ABAS[1]:
 if aba_sel == ABAS[2]:
     rows = [{"Nível": lv["rot"], "Tipo": "Suporte" if lv["lado"] == "S" else "Resistência",
              "Preço": round(lv["preco"], 2), "Distância %": round((lv["preco"] / price - 1) * 100, 2),
-             "Confluência SMC": lv["nome"], "Peso": round(lv["peso"], 1)} for lv in R["sr"]]
+             "Confluência": lv["nome"], "Peso": round(lv["peso"], 1)} for lv in R["sr"]]
     st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
     st.caption("Níveis agrupam OB/Breaker ativos, FVG abertos, pools de liquidez, topos/fundos e coincidência com Fibonacci; "
                "ranqueados por peso e proximidade.")
@@ -876,3 +912,25 @@ if aba_sel == ABAS[5]:
                 "com o arquivo .json.")
 
 st.caption("Ferramenta educacional, não é recomendação de investimento.")
+
+if aba_sel == ABAS[6]:
+    st.markdown("**MACD (12, 26, 9) e RSI (14)** com os últimos candles exibidos. "
+                "Cruzamentos de MM 9/21 e do MACD entram como gatilhos na metodologia Técnica.")
+    xi = df.index[v0:]
+    f2 = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.5, 0.5], vertical_spacing=0.06,
+                       subplot_titles=("MACD", "RSI"))
+    hv = IND["hist"].iloc[v0:]
+    f2.add_trace(go.Bar(x=xi, y=hv, marker_color=np.where(hv >= 0, UP, DN), opacity=.55, name="Histograma"), row=1, col=1)
+    f2.add_trace(go.Scatter(x=xi, y=IND["macd"].iloc[v0:], name="MACD", line=dict(color="#42a5f5", width=1.6)), row=1, col=1)
+    f2.add_trace(go.Scatter(x=xi, y=IND["sig"].iloc[v0:], name="Sinal", line=dict(color="#fb8c00", width=1.6)), row=1, col=1)
+    f2.add_trace(go.Scatter(x=xi, y=IND["rsi"].iloc[v0:], name="RSI", line=dict(color="#ab47bc", width=1.8)), row=2, col=1)
+    for y_, c_ in ((70, DN), (50, GREY), (30, UP)):
+        f2.add_hline(y=y_, line_dash="dot", line_color=c_, opacity=.6, row=2, col=1)
+    f2.update_yaxes(range=[0, 100], row=2, col=1)
+    f2.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])] if not weekly else [])
+    f2.update_layout(template=TEMPLATE, height=520, margin=dict(l=10, r=10, t=30, b=10),
+                     paper_bgcolor=BG, plot_bgcolor=BG, legend=dict(orientation="h", y=1.08))
+    st.plotly_chart(f2, width="stretch")
+    r_ = float(IND["rsi"].iloc[-1]); m_ = float(IND["hist"].iloc[-1])
+    st.caption(f"RSI atual {r_:.0f} ({'sobrecomprado' if r_ > 70 else 'sobrevendido' if r_ < 30 else 'zona neutra'}); "
+               f"histograma MACD {'positivo' if m_ > 0 else 'negativo'}.")
