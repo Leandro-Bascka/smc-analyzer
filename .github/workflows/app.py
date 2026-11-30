@@ -44,7 +44,8 @@ except Exception:                           # sem o componente o app funciona, s
 
 PREF_KEYS = ["modo", "metodo", "ma_tipo", "mm1", "mm2", "mm3", "mm4", "rsi_n", "rsi_sobrev", "rsi_sobrec", "rsi_c_lo", "rsi_c_hi", "macd_r", "macd_l", "macd_s", "filtro_mm", "l_mm", "l_mm_smc", "l_cruz", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
              "l_ant", "l_closed", "l_path", "l_cone", "l_proj", "l_fib", "l_fibgrid", "n_view", "max_zones",
-             "proj_days", "swing_n", "min_pts", "trig_days", "fib_window",
+             "proj_days", "swing_n", "min_pts", "trig_days", "fib_window", "atr_n", "ob_look", "fvg_min", "liq_tol",
+             "diff_pts", "stop_buf", "min_dist", "sr_n",
              "scan_lista", "scan_extras", "scan_dist", "scan_dias", "scan_tipos", "scan_contra"]
 
 
@@ -187,7 +188,7 @@ def render_scanner():
             dados, falhas = load_batch(tuple(tk), "2y")
         else:
             dados, falhas = sc.synthetic_batch(tk[:60])
-        res, erros = sc.scan_all(dados, dict(MET_P), dias, max_dist, contra,
+        res, erros = sc.scan_all(dados, {**SMC_P, **MET_P}, dias, max_dist, contra,
                                  progress=lambda f, t: barra.progress(f, text=f"Analisando {t}"))
         barra.empty()
         ultimo = max((d.index[-1] for d in dados.values()), default=None)
@@ -297,28 +298,47 @@ METODOS = ["SMC (Smart Money)", "Técnica (MM 9/21/50/200 + MACD + RSI)"]
 metodo_sel = p_radio(st.sidebar, "Metodologia", "metodo", METODOS, METODOS[0])
 TECNICA = metodo_sel == METODOS[1]
 MET_P = {"metodo": "tecnica"} if TECNICA else {}
+NOME_MET = "Técnica" if TECNICA else "SMC"
+# ---- Parâmetros: valores-base FIXOS (padrões) e editáveis; botão restaura os padrões ----
+_D = eng.DEFAULT_PARAMS
+DEF_COMUM = dict(swing_n=_D["swing_left"], min_pts=_D["min_pts"], diff_pts=_D["diff_pts"], trig_days=_D["trigger_lookback"],
+                 fib_window=_D["fib_window"], stop_buf=_D["stop_buffer_atr"], min_dist=_D["min_dist_target_atr"],
+                 sr_n=_D["sr_count"], atr_n=_D["atr_period"])
+DEF_SMC = dict(ob_look=_D["ob_lookback"], fvg_min=_D["fvg_min_atr"], liq_tol=_D["liq_tol_atr"])
+DEF_TEC = dict(ma_tipo=tec.TIPOS_MM[0], mm1=9, mm2=21, mm3=50, mm4=200, rsi_n=14, rsi_sobrev=30, rsi_sobrec=70,
+               rsi_c_lo=45, rsi_c_hi=75, macd_r=12, macd_l=26, macd_s=9, filtro_mm=tec.FILTROS[0])
+
+
+def _restaurar(*dicts):
+    for d_ in dicts:
+        for k_, v_ in d_.items():
+            st.session_state[k_] = v_
+
+
 if TECNICA:
     with st.sidebar.expander("Indicadores: médias, RSI e MACD", expanded=False):
-        st.caption("Vale na hora para a análise do ativo. No Scanner B3, vale na próxima vez que clicar em Escanear.")
-        ma_tipo = p_select(st, "Tipo das médias móveis", "ma_tipo", tec.TIPOS_MM, tec.TIPOS_MM[0])
+        st.caption("Os valores abaixo já vêm nos padrões. Altere só se precisar; o botão restaura. "
+                   "Vale na hora para o ativo; no Scanner B3, na próxima vez que clicar em Escanear.")
+        st.button("↺ Restaurar padrões dos indicadores", key="rst_tec", on_click=_restaurar, args=(DEF_TEC,))
+        ma_tipo = p_select(st, "Tipo das médias móveis", "ma_tipo", tec.TIPOS_MM, DEF_TEC["ma_tipo"])
         st.markdown("**Médias móveis (períodos)**")
         _c = st.columns(4)
-        mm1 = p_slider(_c[0], "MM 1", "mm1", 2, 60, 9)
-        mm2 = p_slider(_c[1], "MM 2", "mm2", 3, 100, 21)
-        mm3 = p_slider(_c[2], "MM 3", "mm3", 5, 150, 50)
-        mm4 = p_slider(_c[3], "MM 4", "mm4", 20, 400, 200)
+        mm1 = p_slider(_c[0], "MM 1", "mm1", 2, 60, DEF_TEC["mm1"])
+        mm2 = p_slider(_c[1], "MM 2", "mm2", 3, 100, DEF_TEC["mm2"])
+        mm3 = p_slider(_c[2], "MM 3", "mm3", 5, 150, DEF_TEC["mm3"])
+        mm4 = p_slider(_c[3], "MM 4", "mm4", 20, 400, DEF_TEC["mm4"])
         st.markdown("**RSI**")
-        rsi_n = p_slider(st, "Período do RSI", "rsi_n", 2, 30, 14)
-        rsi_sobrev = p_slider(st, "Sobrevenda (abaixo de)", "rsi_sobrev", 10, 45, 30)
-        rsi_sobrec = p_slider(st, "Sobrecompra (acima de)", "rsi_sobrec", 55, 90, 70)
-        rsi_c_lo = p_slider(st, "Compra confirmada: RSI mínimo", "rsi_c_lo", 30, 60, 45)
-        rsi_c_hi = p_slider(st, "Compra confirmada: RSI máximo", "rsi_c_hi", 60, 90, 75)
+        rsi_n = p_slider(st, "Período do RSI", "rsi_n", 2, 30, DEF_TEC["rsi_n"])
+        rsi_sobrev = p_slider(st, "Sobrevenda (abaixo de)", "rsi_sobrev", 10, 45, DEF_TEC["rsi_sobrev"])
+        rsi_sobrec = p_slider(st, "Sobrecompra (acima de)", "rsi_sobrec", 55, 90, DEF_TEC["rsi_sobrec"])
+        rsi_c_lo = p_slider(st, "Compra confirmada: RSI mínimo", "rsi_c_lo", 30, 60, DEF_TEC["rsi_c_lo"])
+        rsi_c_hi = p_slider(st, "Compra confirmada: RSI máximo", "rsi_c_hi", 60, 90, DEF_TEC["rsi_c_hi"])
         st.caption(f"Venda confirmada usa a faixa espelhada: {100 - rsi_c_hi} a {100 - rsi_c_lo}.")
         st.markdown("**MACD**")
-        macd_r = p_slider(st, "Média rápida", "macd_r", 3, 30, 12)
-        macd_l = p_slider(st, "Média lenta", "macd_l", 10, 60, 26)
-        macd_s = p_slider(st, "Linha de sinal", "macd_s", 3, 20, 9)
-        filtro_mm = p_select(st, "Filtro de lado (confirmado)", "filtro_mm", tec.FILTROS, tec.FILTROS[0])
+        macd_r = p_slider(st, "Média rápida", "macd_r", 3, 30, DEF_TEC["macd_r"])
+        macd_l = p_slider(st, "Média lenta", "macd_l", 10, 60, DEF_TEC["macd_l"])
+        macd_s = p_slider(st, "Linha de sinal", "macd_s", 3, 20, DEF_TEC["macd_s"])
+        filtro_mm = p_select(st, "Filtro de lado (confirmado)", "filtro_mm", tec.FILTROS, DEF_TEC["filtro_mm"])
     _ok = mm1 < mm2 < mm3 < mm4 and macd_r < macd_l and rsi_c_lo < rsi_c_hi
     if not _ok:
         st.sidebar.warning("Confira: médias em ordem crescente, MACD rápida < lenta e RSI mínimo < máximo. Usando os padrões.")
@@ -326,7 +346,29 @@ if TECNICA:
         mm_periodos=(mm1, mm2, mm3, mm4), rsi_n=rsi_n, rsi_sobrev=rsi_sobrev, rsi_sobrec=rsi_sobrec,
         rsi_c_lo=rsi_c_lo, rsi_c_hi=rsi_c_hi, macd_r=macd_r, macd_l=macd_l, macd_s=macd_s, filtro_mm=filtro_mm))
     MET_P["ma_tipo"] = ma_tipo
-NOME_MET = "Técnica" if TECNICA else "SMC"
+
+with st.sidebar.expander("Parâmetros do SMC (identificações base)" if not TECNICA else "Parâmetros de gatilho, stop e alvos"):
+    st.caption("Padrões fixos do modelo; altere só se precisar. O botão restaura todos.")
+    st.button("↺ Restaurar padrões", key="rst_smc", on_click=_restaurar,
+              args=((DEF_COMUM,) if TECNICA else (DEF_COMUM, DEF_SMC)))
+    swing_n = p_slider(st, "Janela de swing (candles de cada lado)", "swing_n", 2, 6, DEF_COMUM["swing_n"])
+    if not TECNICA:
+        ob_look = p_slider(st, "Order Block: busca para trás (candles)", "ob_look", 4, 30, DEF_SMC["ob_look"])
+        fvg_min = p_slider(st, "FVG: tamanho mínimo (× ATR)", "fvg_min", 0.0, 0.5, DEF_SMC["fvg_min"], 0.01)
+        liq_tol = p_slider(st, "Liquidez: tolerância de topos/fundos iguais (× ATR)", "liq_tol", 0.05, 0.60, DEF_SMC["liq_tol"], 0.05)
+    atr_n = p_slider(st, "Período do ATR", "atr_n", 5, 30, DEF_COMUM["atr_n"])
+    min_pts = p_slider(st, "Pontuação mínima (confirmado)", "min_pts", 20, 70, DEF_COMUM["min_pts"])
+    diff_pts = p_slider(st, "Vantagem mínima sobre o lado oposto (pontos)", "diff_pts", 0, 30, DEF_COMUM["diff_pts"])
+    trig_days = p_slider(st, "Gatilhos: até N candles atrás", "trig_days", 1, 10, DEF_COMUM["trig_days"])
+    stop_buf = p_slider(st, "Margem do stop (× ATR)", "stop_buf", 0.0, 1.0, DEF_COMUM["stop_buf"], 0.05)
+    fib_window = p_slider(st, "Janela da perna Fibonacci", "fib_window", 30, 250, DEF_COMUM["fib_window"], 10)
+    min_dist = p_slider(st, "Distância mínima do alvo (× ATR)", "min_dist", 0.2, 2.0, DEF_COMUM["min_dist"], 0.1)
+    sr_n = p_slider(st, "Suportes/resistências por lado", "sr_n", 1, 6, DEF_COMUM["sr_n"])
+SMC_P = dict(swing_left=swing_n, swing_right=swing_n, min_pts=min_pts, diff_pts=diff_pts, trigger_lookback=trig_days,
+             fib_window=fib_window, stop_buffer_atr=stop_buf, min_dist_target_atr=min_dist, sr_count=sr_n, atr_period=atr_n)
+if not TECNICA:
+    SMC_P.update(ob_lookback=ob_look, fvg_min_atr=fvg_min, liq_tol_atr=liq_tol)
+
 render_github_panel()
 if modo == "Scanner B3":
     render_scanner()
@@ -378,14 +420,6 @@ n_view = p_slider(st.sidebar, "Candles exibidos", "n_view", 60, 400, 150, 10)
 max_zones = p_slider(st.sidebar, "Máx. zonas por tipo (menos poluição)", "max_zones", 1, 8, 3)
 proj_days = p_slider(st.sidebar, "Projeção (dias corridos)", "proj_days", 10, 60, 30)
 
-with st.sidebar.expander(f"Parâmetros {NOME_MET}"):
-    if TECNICA:
-        st.caption("Médias, RSI e MACD: veja o quadro 'Indicadores' acima.")
-    swing_n = p_slider(st, "Janela de swing", "swing_n", 2, 6, 3)
-    min_pts = p_slider(st, "Pontuação mínima (confirmado)", "min_pts", 20, 70, 40)
-    trig_days = p_slider(st, "Gatilhos: até N candles atrás", "trig_days", 1, 10, 3)
-    fib_window = p_slider(st, "Janela da perna Fibonacci", "fib_window", 30, 250, 90, 10)
-
 prefs_save()
 
 if df_raw is None or len(df_raw) == 0:
@@ -396,8 +430,7 @@ if df_raw is None or len(df_raw) == 0:
         st.info("Informe um ticker ou envie um CSV para começar.")
     st.stop()
 
-params = dict(swing_left=swing_n, swing_right=swing_n, min_pts=min_pts,
-              trigger_lookback=trig_days, fib_window=fib_window, proj_days=proj_days, **MET_P)
+params = dict(proj_days=proj_days, **SMC_P, **MET_P)
 if TECNICA and len(df_raw) < MET_P.get("mm_periodos", (9, 21, 50, 200))[3] + 10:
     st.warning("Histórico curto: a média mais longa ainda não existe e fica de fora da análise.")
 try:
