@@ -585,7 +585,8 @@ def build_plan(df, atr, t, direction, zone, fib, p, swings=None):
 # ------------------------------------------------------------
 # 9. CAMINHO PREVISTO (cenarios a partir de hoje)
 # ------------------------------------------------------------
-def forecast_paths(df, atr, trend, ev, sr, fib, triggers, proj_days=30, speed_atr=0.25, proj=None):
+def forecast_paths(df, atr, trend, ev, sr, fib, triggers, proj_days=30, speed_atr=0.25, proj=None,
+                   rotulo="SMC (estrutura + pontos)"):
     """Dois cenarios (principal e alternativo) ligando os proximos niveis SMC/Fib.
     Nao e previsao estatistica: e o roteiro de niveis que o preco visitaria se o
     vies atual se confirmar. Velocidade = speed_atr * ATR por candle."""
@@ -602,7 +603,7 @@ def forecast_paths(df, atr, trend, ev, sr, fib, triggers, proj_days=30, speed_at
 
     # votacao entre as fontes (cada uma +1 alta / -1 baixa / 0 neutra)
     votos = []
-    votos.append(("SMC (estrutura + pontos)", 1 if score > 0 else -1 if score < 0 else 0, 1))
+    votos.append((rotulo, 1 if score > 0 else -1 if score < 0 else 0, 1))
     if ativos:
         votos.append((f"Gatilho aberto ({ativos[0]['dir'].lower()})", 1 if ativos[0]["dir"] == "COMPRA" else -1, 2))
     if proj:
@@ -751,6 +752,9 @@ def sr_levels(df, atr, obs, fvgs, pools, swings, fib, p):
 # ------------------------------------------------------------
 def analyze(df: pd.DataFrame, params: dict | None = None) -> dict:
     p = {**DEFAULT_PARAMS, **(params or {})}
+    if p.get("metodo") == "tecnica":
+        import smc_tecnico
+        return smc_tecnico.analyze(df, p)
     df = clean_ohlcv(df)
     if len(df) < 80:
         raise ValueError("Histórico insuficiente (mínimo 80 candles).")
