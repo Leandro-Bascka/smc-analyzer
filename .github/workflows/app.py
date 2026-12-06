@@ -552,6 +552,70 @@ cB.metric("Tendência (estrutura)", {"ALTA": "Alta ▲", "BAIXA": "Baixa ▼"}.g
 cC.metric("Pontos compra / venda", f"{ev['pts_alta'].iloc[-1]:.0f} / {ev['pts_baixa'].iloc[-1]:.0f}")
 cD.metric("ATR(14)", f"{a_now:,.2f}")
 
+def painel_bascka(R):
+    """Painel do indicador BASCKA (equivalente à tabela do Pine) e painel da projeção."""
+    b, P, d_ = R["bascka"], R["params"], R["df"]
+    f = lambda v: "N/D" if not np.isfinite(v) else f"{v:.1f}"
+    la, lb = P["bk_lim_alta"], P["bk_lim_baixa"]
+    st_ang = lambda g: "N/D" if not np.isfinite(g) else "ALTA" if g >= la else "BAIXA" if g <= -lb else "LATERAL"
+    c_, o_ = float(d_["Close"].iloc[-1]), float(d_["Open"].iloc[-1])
+    ec = b["emas"]["close"][-1]
+    tp = R["trend"][-1]
+    if tp == "ALTA":
+        oper = "IMPULSO ALTA" if (c_ > ec and c_ >= o_) else "CORREÇÃO ALTA" if c_ < ec else "TRANSIÇÃO"
+    elif tp == "BAIXA":
+        oper = "IMPULSO BAIXA" if (c_ < ec and c_ <= o_) else "CORREÇÃO BAIXA" if c_ > ec else "TRANSIÇÃO"
+    else:
+        oper = "TRANSIÇÃO"
+    ad, dp, dm = b["adx"][-1], b["di_mais"][-1], b["di_menos"][-1]
+    adx_txt = ("N/D" if not np.isfinite(ad) else f"{ad:.1f} — " + ("lateral/fraco" if ad < P["bk_adx_min"]
+               else "em desenvolvimento" if ad < P["bk_adx_forte"] else "tendência forte"))
+    rows = [
+        (f"EMA {P['bk_ema']} mínima", f"{f(b['ang']['min'][-1])}°", st_ang(b["ang"]["min"][-1])),
+        (f"EMA {P['bk_ema']} fechamento", f"{f(b['ang']['close'][-1])}°", st_ang(b["ang"]["close"][-1])),
+        (f"EMA {P['bk_ema']} máxima", f"{f(b['ang']['max'][-1])}°", st_ang(b["ang"]["max"][-1])),
+        ("Tendência (EMAs)", "COMPRADORA" if b["tend_alta"] else "VENDEDORA" if b["tend_baixa"] else "LATERAL", f"EMA {P['bk_ema']}"),
+        ("Liquidez", "AGUARDANDO ALTA" if b["aguardando"] == 1 else "AGUARDANDO BAIXA" if b["aguardando"] == -1 else "SEM SWEEP PENDENTE", f"{len(R['sweeps'])} sweeps"),
+        ("Estrutura (BOS/CHoCH)", "ALTA" if b["dir_estr"] == 1 else "BAIXA" if b["dir_estr"] == -1 else "INDEFINIDA", "SMC"),
+        ("Operação", "ATIVA" if b["em_operacao"] else "AGUARDANDO", "—"),
+        ("Tend. principal", {"ALTA": "ALTA", "BAIXA": "BAIXA"}.get(tp, "NEUTRA"), f"EMA {P['bk_ema200']}"),
+        ("Tend. estrutural", "HH + HL" if b["dir_av"] == 1 else "LH + LL" if b["dir_av"] == -1 else "INDEFINIDA", "PIVOTS"),
+        ("Tend. operacional", oper, f"EMA {P['bk_ema']}"),
+        ("Força ADX", adx_txt, "filtro ligado" if P["bk_filtro_adx"] else "só monitora"),
+        ("+DI / -DI", f"{f(dp)} / {f(dm)}", "compradora" if dp > dm else "vendedora" if dm > dp else "equilibrada"),
+    ]
+    t1 = pd.DataFrame(rows, columns=["BASCKA PRO", "Valor", "Status"])
+    last = b["proj"][-1] if b["proj"] else None
+    t2 = pd.DataFrame([
+        ("Cenário", b["texto"]), ("Força direcional", f"{b['score'] * 100:+.0f}%"),
+        (f"Preço central D+{P['bk_hor']}", f"{last['central']:.2f}" if last else "N/D"),
+    ], columns=["BASCKA — projeção", "Valor"])
+    return t1, t2
+
+
+if BASCKA and R.get("bascka"):
+    with st.expander("📋 Painel BASCKA (ângulos, tendências, ADX, projeção)", expanded=True):
+        _c1, _c2 = st.columns([3, 2])
+        _t1, _t2 = painel_bascka(R)
+        _c1.dataframe(_t1, hide_index=True, width="stretch")
+        _c2.dataframe(_t2, hide_index=True, width="stretch")
+    _fn = R["bascka"]["funil"]
+    _ntrig = len(R["triggers"])
+    with st.expander(f"🔎 Diagnóstico BASCKA: por que {'não há gatilhos' if _ntrig == 0 else f'há {_ntrig} gatilho(s)'} no histórico", expanded=(_ntrig == 0)):
+        st.markdown(
+            f"Etapas da estratégia no histórico carregado ({len(R['df'])} candles): "
+            f"**sweeps** {_fn['sweep_ssl']} de fundo (SSL) e {_fn['sweep_bsl']} de topo (BSL) → "
+            f"**BOS/CHoCH confirmando** {_fn['conf_alta']} de alta e {_fn['conf_baixa']} de baixa → "
+            f"**gatilhos executados: {_ntrig}**.")
+        _bl = {k: v for k, v in _fn["bloq"].items() if not k.startswith("Livre")}
+        if _bl:
+            st.markdown("Candles em que o setup estava pronto (aguardando entrada) e o que barrou, em ordem:")
+            st.dataframe(pd.DataFrame(sorted(_bl.items(), key=lambda kv: -kv[1]), columns=["Bloqueio", "Candles"]),
+                         hide_index=True, width="stretch")
+        st.caption("Um candle pode ser barrado por mais de um motivo ao mesmo tempo. Para ver mais sinais, afrouxe um filtro "
+                   "em 'Parâmetros BASCKA': desligar 'Exigir tendência das EMAs (ângulo)' ou 'Exigir retorno ao FVG', ou "
+                   "subir a 'Distância máxima do stop'. Isso aumenta a quantidade de sinais, mas também reduz a seletividade.")
+
 ESTADO_ICON = {"ABERTO": "🟢 ABERTO", "ALVO ATINGIDO": "🎯 ALVO ATINGIDO", "INVALIDADO": "❌ INVALIDADO (stop)"}
 abertos = sorted([t for t in R["triggers"] if t["estado"] == "ABERTO"], key=lambda t: -t["idx"])
 recent = sorted([t for t in R["triggers"] if t["ago"] <= trig_days], key=lambda t: -t["idx"])
@@ -1078,21 +1142,10 @@ if aba_sel == ABAS[5]:
 st.caption("Ferramenta educacional, não é recomendação de investimento.")
 
 if aba_sel == ABAS[6]:
-    if BASCKA:
-        _b = R["bascka"]
-        _f = lambda v: "N/D" if not np.isfinite(v) else f"{v:.1f}"
-        _ad, _dp, _dm = _b["adx"][-1], _b["di_mais"][-1], _b["di_menos"][-1]
-        _lim = (R["params"]["bk_adx_min"], R["params"]["bk_adx_forte"])
-        st.markdown("**Painel BASCKA**")
-        st.dataframe(pd.DataFrame([
-            {"Item": "Ângulo EMA mínima / fechamento / máxima", "Valor": f"{_f(_b['ang']['min'][-1])}° / {_f(_b['ang']['close'][-1])}° / {_f(_b['ang']['max'][-1])}°"},
-            {"Item": "Tendência (EMAs)", "Valor": "COMPRADORA" if _b["tend_alta"] else "VENDEDORA" if _b["tend_baixa"] else "LATERAL"},
-            {"Item": "Tendência principal (EMA longa)", "Valor": {"ALTA": "ALTA", "BAIXA": "BAIXA"}.get(R["trend"][-1], "NEUTRA")},
-            {"Item": "Estrutura (pivots HH/HL ou LH/LL)", "Valor": "HH + HL" if _b["dir_av"] == 1 else "LH + LL" if _b["dir_av"] == -1 else "INDEFINIDA"},
-            {"Item": "ADX", "Valor": f"{_f(_ad)} ({'lateral/fraco' if _ad < _lim[0] else 'em desenvolvimento' if _ad < _lim[1] else 'tendência forte'})" if np.isfinite(_ad) else "N/D"},
-            {"Item": "+DI / -DI", "Valor": f"{_f(_dp)} / {_f(_dm)}"},
-            {"Item": "Operação", "Valor": "ATIVA" if _b["em_operacao"] else "AGUARDANDO"},
-        ]), hide_index=True, width="stretch")
+    if BASCKA and R.get("bascka"):
+        _t1, _t2 = painel_bascka(R)
+        st.dataframe(_t1, hide_index=True, width="stretch")
+        st.dataframe(_t2, hide_index=True, width="stretch")
         st.markdown("---")
     _p = R["params"] if TECNICA else {}
     st.markdown(f"**MACD ({_p.get('macd_r', 12)}, {_p.get('macd_l', 26)}, {_p.get('macd_s', 9)}) e RSI ({_p.get('rsi_n', 14)})** "
