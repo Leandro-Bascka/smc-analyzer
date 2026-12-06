@@ -752,6 +752,9 @@ def sr_levels(df, atr, obs, fvgs, pools, swings, fib, p):
 # ------------------------------------------------------------
 def analyze(df: pd.DataFrame, params: dict | None = None) -> dict:
     p = {**DEFAULT_PARAMS, **(params or {})}
+    if p.get("metodo") == "bascka":
+        import smc_bascka
+        return smc_bascka.analyze(df, p)
     if p.get("metodo") == "tecnica":
         import smc_tecnico
         return smc_tecnico.analyze(df, p)

@@ -197,7 +197,7 @@ def analyze(df: pd.DataFrame, params: dict | None = None) -> dict:
                 proj=proj, proj_err=proj_err, ind=ind, cruzamentos=cruz, metodo="tecnica")
 
 
-def sr_levels(df, atr, ind, swings, fib, p):
+def sr_levels(df, atr, ind, swings, fib, p, extra=()):
     n = len(df)
     price = float(df["Close"].iloc[-1])
     a = atr[-1] if np.isfinite(atr[-1]) and atr[-1] > 0 else price * 0.02
@@ -207,6 +207,7 @@ def sr_levels(df, atr, ind, swings, fib, p):
         v = s.iloc[-1]
         if np.isfinite(v):
             cands.append((float(v), pesos[i], f"MM{k}", "S" if v <= price else "R"))
+    cands += list(extra)
     sh = [s for s in swings if s["tipo"] == "H" and s["conf"] <= n - 1 and s["preco"] > price]
     sl = [s for s in swings if s["tipo"] == "L" and s["conf"] <= n - 1 and s["preco"] < price]
     if sh:
