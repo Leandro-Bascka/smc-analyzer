@@ -12,6 +12,7 @@ import smc_github as gh
 import smc_snapshot as snp
 import smc_imagens as imgs
 import smc_tecnico as tec
+import smc_bascka as bk
 
 st.set_page_config(page_title="SMC Analyzer", layout="wide", page_icon="📈")
 
@@ -42,7 +43,10 @@ try:
 except Exception:                           # sem o componente o app funciona, so nao lembra as escolhas
     PREFS_ON = False
 
-PREF_KEYS = ["modo", "metodo", "ma_tipo", "mm1", "mm2", "mm3", "mm4", "rsi_n", "rsi_sobrev", "rsi_sobrec", "rsi_c_lo", "rsi_c_hi", "macd_r", "macd_l", "macd_s", "filtro_mm", "l_mm", "l_mm_smc", "l_cruz", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
+PREF_KEYS = ["modo", "metodo", "l_mm_bk", "l_bkproj", "bk_ema", "bk_ang_n", "bk_atr", "bk_lim_alta", "bk_lim_baixa", "bk_ema200",
+             "bk_ema200_n", "bk_filtro_tend", "bk_filtro_adx", "bk_di", "bk_adx_s", "bk_adx_min", "bk_adx_forte", "bk_pivot", "bk_fvg_val",
+             "bk_filtro_ema", "bk_reteste", "bk_val_estr", "bk_buf", "bk_m1", "bk_m2", "bk_max_stop", "bk_hor", "bk_faixa",
+             "bk_p_ema", "bk_p_estr", "bk_p_sweep", "bk_p_fvg", "ma_tipo", "mm1", "mm2", "mm3", "mm4", "rsi_n", "rsi_sobrev", "rsi_sobrec", "rsi_c_lo", "rsi_c_hi", "macd_r", "macd_l", "macd_s", "filtro_mm", "l_mm", "l_mm_smc", "l_cruz", "fonte", "ticker", "per", "intv", "l_struct", "l_ob", "l_fvg", "l_liq", "l_swings", "l_trig",
              "l_ant", "l_closed", "l_path", "l_cone", "l_proj", "l_fib", "l_fibgrid", "n_view", "max_zones",
              "proj_days", "swing_n", "min_pts", "trig_days", "fib_window", "atr_n", "ob_look", "fvg_min", "liq_tol",
              "diff_pts", "stop_buf", "min_dist", "sr_n",
@@ -294,11 +298,12 @@ if _pend:                                   # veio de um clique no scanner
     st.session_state["fonte"] = "Yahoo Finance"
     st.session_state["ticker"] = _pend if any(c in _pend for c in "-=.") else _pend + ".SA"
 modo = p_radio(st.sidebar, "Modo", "modo", ["Análise individual", "Scanner B3"], "Análise individual")
-METODOS = ["SMC (Smart Money)", "Técnica (MM 9/21/50/200 + MACD + RSI)"]
+METODOS = ["SMC (Smart Money)", "Técnica (MM 9/21/50/200 + MACD + RSI)", "BASCKA (EMA 34 + SMC)"]
 metodo_sel = p_radio(st.sidebar, "Metodologia", "metodo", METODOS, METODOS[0])
 TECNICA = metodo_sel == METODOS[1]
-MET_P = {"metodo": "tecnica"} if TECNICA else {}
-NOME_MET = "Técnica" if TECNICA else "SMC"
+BASCKA = metodo_sel == METODOS[2]
+MET_P = {"metodo": "tecnica"} if TECNICA else {"metodo": "bascka"} if BASCKA else {}
+NOME_MET = "Técnica" if TECNICA else "BASCKA" if BASCKA else "SMC"
 # ---- Parâmetros: valores-base FIXOS (padrões) e editáveis; botão restaura os padrões ----
 _D = eng.DEFAULT_PARAMS
 DEF_COMUM = dict(swing_n=_D["swing_left"], min_pts=_D["min_pts"], diff_pts=_D["diff_pts"], trig_days=_D["trigger_lookback"],
@@ -347,26 +352,80 @@ if TECNICA:
         rsi_c_lo=rsi_c_lo, rsi_c_hi=rsi_c_hi, macd_r=macd_r, macd_l=macd_l, macd_s=macd_s, filtro_mm=filtro_mm))
     MET_P["ma_tipo"] = ma_tipo
 
-with st.sidebar.expander("Parâmetros do SMC (identificações base)" if not TECNICA else "Parâmetros de gatilho, stop e alvos"):
+DEF_BK = dict(bk.PADRAO)
+if BASCKA:
+    with st.sidebar.expander("Parâmetros BASCKA (EMA 34 + SMC)", expanded=False):
+        st.caption("Padrões = os do indicador original (Pine). Altere só se precisar; o botão restaura todos.")
+        st.button("↺ Restaurar padrões BASCKA", key="rst_bk", on_click=_restaurar, args=(DEF_BK,))
+        st.markdown("**EMAs e ângulo**")
+        bk_ema = p_slider(st, "Período das EMAs", "bk_ema", 5, 100, DEF_BK["bk_ema"])
+        bk_ang_n = p_slider(st, "Candles para medir o ângulo", "bk_ang_n", 1, 20, DEF_BK["bk_ang_n"])
+        bk_atr = p_slider(st, "Período do ATR", "bk_atr", 5, 30, DEF_BK["bk_atr"])
+        bk_lim_alta = p_slider(st, "Ângulo mínimo de alta (°)", "bk_lim_alta", 5.0, 60.0, DEF_BK["bk_lim_alta"], 1.0)
+        bk_lim_baixa = p_slider(st, "Ângulo mínimo de baixa (°)", "bk_lim_baixa", 5.0, 60.0, DEF_BK["bk_lim_baixa"], 1.0)
+        st.markdown("**Tendência principal (EMA longa)**")
+        bk_filtro_tend = p_check(st, "Exigir tendência principal nas entradas", "bk_filtro_tend", DEF_BK["bk_filtro_tend"])
+        bk_ema200 = p_slider(st, "Período da EMA principal", "bk_ema200", 50, 400, DEF_BK["bk_ema200"])
+        bk_ema200_n = p_slider(st, "Candles p/ inclinação da EMA principal", "bk_ema200_n", 2, 60, DEF_BK["bk_ema200_n"])
+        bk_filtro_ema = p_check(st, "Exigir tendência das EMAs (ângulo)", "bk_filtro_ema", DEF_BK["bk_filtro_ema"])
+        st.markdown("**ADX / DMI**")
+        bk_filtro_adx = p_check(st, "Exigir ADX mínimo nas entradas", "bk_filtro_adx", DEF_BK["bk_filtro_adx"])
+        bk_di = p_slider(st, "Período DI", "bk_di", 2, 30, DEF_BK["bk_di"])
+        bk_adx_s = p_slider(st, "Suavização ADX", "bk_adx_s", 2, 30, DEF_BK["bk_adx_s"])
+        bk_adx_min = p_slider(st, "ADX mínimo (mercado direcional)", "bk_adx_min", 5.0, 40.0, DEF_BK["bk_adx_min"], 0.5)
+        bk_adx_forte = p_slider(st, "ADX de tendência forte", "bk_adx_forte", 10.0, 60.0, DEF_BK["bk_adx_forte"], 0.5)
+        st.markdown("**Liquidez, estrutura e FVG**")
+        bk_pivot = p_slider(st, "Força dos pivots", "bk_pivot", 1, 10, DEF_BK["bk_pivot"])
+        bk_fvg_val = p_slider(st, "Validade do FVG (candles)", "bk_fvg_val", 5, 100, DEF_BK["bk_fvg_val"])
+        bk_val_estr = p_slider(st, "Validade da confirmação estrutural (candles)", "bk_val_estr", 5, 100, DEF_BK["bk_val_estr"])
+        bk_reteste = p_check(st, "Exigir retorno ao FVG", "bk_reteste", DEF_BK["bk_reteste"])
+        st.markdown("**Risco**")
+        bk_buf = p_slider(st, "Margem do stop (× ATR)", "bk_buf", 0.0, 1.0, DEF_BK["bk_buf"], 0.05)
+        bk_m1 = p_slider(st, "Alvo 1 (× risco)", "bk_m1", 0.5, 4.0, DEF_BK["bk_m1"], 0.1)
+        bk_m2 = p_slider(st, "Alvo 2 (× risco)", "bk_m2", 0.5, 6.0, DEF_BK["bk_m2"], 0.1)
+        bk_max_stop = p_slider(st, "Distância máxima do stop (× ATR)", "bk_max_stop", 0.25, 4.0, DEF_BK["bk_max_stop"], 0.25)
+        st.markdown("**Projeção de cenário (Pine)**")
+        bk_hor = p_slider(st, "Horizonte (candles)", "bk_hor", 5, 100, DEF_BK["bk_hor"])
+        bk_faixa = p_slider(st, "Amplitude da faixa (× ATR)", "bk_faixa", 0.1, 3.0, DEF_BK["bk_faixa"], 0.05)
+        bk_p_ema = p_slider(st, "Peso das EMAs (%)", "bk_p_ema", 0.0, 100.0, DEF_BK["bk_p_ema"], 5.0)
+        bk_p_estr = p_slider(st, "Peso da estrutura SMC (%)", "bk_p_estr", 0.0, 100.0, DEF_BK["bk_p_estr"], 5.0)
+        bk_p_sweep = p_slider(st, "Peso dos sweeps (%)", "bk_p_sweep", 0.0, 100.0, DEF_BK["bk_p_sweep"], 5.0)
+        bk_p_fvg = p_slider(st, "Peso dos FVG (%)", "bk_p_fvg", 0.0, 100.0, DEF_BK["bk_p_fvg"], 5.0)
+    MET_P.update(bk_ema=bk_ema, bk_ang_n=bk_ang_n, bk_atr=bk_atr, bk_lim_alta=bk_lim_alta, bk_lim_baixa=bk_lim_baixa,
+                 bk_ema200=bk_ema200, bk_ema200_n=bk_ema200_n, bk_filtro_tend=bk_filtro_tend, bk_filtro_adx=bk_filtro_adx,
+                 bk_di=bk_di, bk_adx_s=bk_adx_s, bk_adx_min=bk_adx_min, bk_adx_forte=bk_adx_forte, bk_pivot=bk_pivot,
+                 bk_fvg_val=bk_fvg_val, bk_filtro_ema=bk_filtro_ema, bk_reteste=bk_reteste, bk_val_estr=bk_val_estr,
+                 bk_buf=bk_buf, bk_m1=bk_m1, bk_m2=bk_m2, bk_max_stop=bk_max_stop, bk_hor=bk_hor, bk_faixa=bk_faixa,
+                 bk_p_ema=bk_p_ema, bk_p_estr=bk_p_estr, bk_p_sweep=bk_p_sweep, bk_p_fvg=bk_p_fvg)
+
+_tit = ("Parâmetros do SMC (identificações base)" if not (TECNICA or BASCKA)
+        else "Gatilhos recentes, Fibonacci e S/R" if BASCKA else "Parâmetros de gatilho, stop e alvos")
+with st.sidebar.expander(_tit):
     st.caption("Padrões fixos do modelo; altere só se precisar. O botão restaura todos.")
     st.button("↺ Restaurar padrões", key="rst_smc", on_click=_restaurar,
-              args=((DEF_COMUM,) if TECNICA else (DEF_COMUM, DEF_SMC)))
-    swing_n = p_slider(st, "Janela de swing (candles de cada lado)", "swing_n", 2, 6, DEF_COMUM["swing_n"])
-    if not TECNICA:
+              args=((DEF_COMUM,) if (TECNICA or BASCKA) else (DEF_COMUM, DEF_SMC)))
+    swing_n, atr_n, min_pts, diff_pts, stop_buf, min_dist = (DEF_COMUM[k] for k in
+                                                             ("swing_n", "atr_n", "min_pts", "diff_pts", "stop_buf", "min_dist"))
+    if not BASCKA:
+        swing_n = p_slider(st, "Janela de swing (candles de cada lado)", "swing_n", 2, 6, DEF_COMUM["swing_n"])
+    if not (TECNICA or BASCKA):
         ob_look = p_slider(st, "Order Block: busca para trás (candles)", "ob_look", 4, 30, DEF_SMC["ob_look"])
         fvg_min = p_slider(st, "FVG: tamanho mínimo (× ATR)", "fvg_min", 0.0, 0.5, DEF_SMC["fvg_min"], 0.01)
         liq_tol = p_slider(st, "Liquidez: tolerância de topos/fundos iguais (× ATR)", "liq_tol", 0.05, 0.60, DEF_SMC["liq_tol"], 0.05)
-    atr_n = p_slider(st, "Período do ATR", "atr_n", 5, 30, DEF_COMUM["atr_n"])
-    min_pts = p_slider(st, "Pontuação mínima (confirmado)", "min_pts", 20, 70, DEF_COMUM["min_pts"])
-    diff_pts = p_slider(st, "Vantagem mínima sobre o lado oposto (pontos)", "diff_pts", 0, 30, DEF_COMUM["diff_pts"])
+    if not BASCKA:
+        atr_n = p_slider(st, "Período do ATR", "atr_n", 5, 30, DEF_COMUM["atr_n"])
+        min_pts = p_slider(st, "Pontuação mínima (confirmado)", "min_pts", 20, 70, DEF_COMUM["min_pts"])
+        diff_pts = p_slider(st, "Vantagem mínima sobre o lado oposto (pontos)", "diff_pts", 0, 30, DEF_COMUM["diff_pts"])
     trig_days = p_slider(st, "Gatilhos: até N candles atrás", "trig_days", 1, 10, DEF_COMUM["trig_days"])
-    stop_buf = p_slider(st, "Margem do stop (× ATR)", "stop_buf", 0.0, 1.0, DEF_COMUM["stop_buf"], 0.05)
+    if not BASCKA:
+        stop_buf = p_slider(st, "Margem do stop (× ATR)", "stop_buf", 0.0, 1.0, DEF_COMUM["stop_buf"], 0.05)
     fib_window = p_slider(st, "Janela da perna Fibonacci", "fib_window", 30, 250, DEF_COMUM["fib_window"], 10)
-    min_dist = p_slider(st, "Distância mínima do alvo (× ATR)", "min_dist", 0.2, 2.0, DEF_COMUM["min_dist"], 0.1)
+    if not BASCKA:
+        min_dist = p_slider(st, "Distância mínima do alvo (× ATR)", "min_dist", 0.2, 2.0, DEF_COMUM["min_dist"], 0.1)
     sr_n = p_slider(st, "Suportes/resistências por lado", "sr_n", 1, 6, DEF_COMUM["sr_n"])
 SMC_P = dict(swing_left=swing_n, swing_right=swing_n, min_pts=min_pts, diff_pts=diff_pts, trigger_lookback=trig_days,
              fib_window=fib_window, stop_buffer_atr=stop_buf, min_dist_target_atr=min_dist, sr_count=sr_n, atr_period=atr_n)
-if not TECNICA:
+if not (TECNICA or BASCKA):
     SMC_P.update(ob_lookback=ob_look, fvg_min_atr=fvg_min, liq_tol_atr=liq_tol)
 
 render_github_panel()
@@ -398,6 +457,13 @@ if TECNICA:
     show_mm = p_check(st.sidebar, "Médias móveis", "l_mm", True)
     show_cruz = p_check(st.sidebar, "Marcar cruzamentos (MM e MACD)", "l_cruz", True)
     show_struct = show_ob = show_fvg = show_liq = False
+elif BASCKA:
+    show_mm = p_check(st.sidebar, "EMAs 34 (mín/fech/máx) e EMA principal", "l_mm_bk", True)
+    show_cruz = False
+    show_ob = False
+    show_struct = p_check(st.sidebar, "BOS / CHoCH", "l_struct", True)
+    show_fvg = p_check(st.sidebar, "Fair Value Gaps", "l_fvg", True)
+    show_liq = p_check(st.sidebar, "Liquidez (BSL/SSL) e Sweeps", "l_liq", True)
 else:
     show_mm = p_check(st.sidebar, "Médias móveis", "l_mm_smc", False)
     show_cruz = False
@@ -411,6 +477,7 @@ show_ant = p_check(st.sidebar, "  incluir antecipados antigos", "l_ant", False)
 show_closed = p_check(st.sidebar, "  mostrar gatilhos encerrados (alvo/stop)", "l_closed", False)
 show_path = p_check(st.sidebar, f"Caminho previsto (cenários {NOME_MET})", "l_path", True)
 show_cone = p_check(st.sidebar, "Cone de projeção estatística (5–30 pregões)", "l_cone", True)
+show_bkproj = p_check(st.sidebar, "Projeção BASCKA (faixa do indicador)", "l_bkproj", True) if BASCKA else False
 show_proj = p_check(st.sidebar, f"Projeção 30 dias (S/R {NOME_MET})", "l_proj", False)
 show_fib = p_check(st.sidebar, "Alvos Fibonacci", "l_fib", True)
 show_fibgrid = p_check(st.sidebar, "Todos os níveis Fibonacci", "l_fibgrid", False)
@@ -472,7 +539,7 @@ def X(i):
 # ------------------------------------------------------------
 # CABEÇALHO: GATILHOS RECENTES
 # ------------------------------------------------------------
-st.title("Análise Técnica (MM + MACD + RSI)" if TECNICA else "Análise SMC")
+st.title("Análise Técnica (MM + MACD + RSI)" if TECNICA else "BASCKA — EMA 34 + SMC" if BASCKA else "Análise SMC")
 tr = R["trend"][-1]
 cA, cB, cC, cD = st.columns(4)
 cA.metric("Último preço", f"{price:,.2f}")
@@ -558,10 +625,17 @@ def zone_d(lo, hi):
     return eng.zone_dist(lo, hi, price)
 
 
+# EMAs BASCKA
+if BASCKA and show_mm and R.get("bascka"):
+    _e = R["bascka"]["emas"]
+    for _k, _nm, _cor, _w in (("min", f"EMA{R['params']['bk_ema']} mín.", "#e53935", 1.2), ("close", f"EMA{R['params']['bk_ema']} fech.", "#fdd835", 1.8),
+                              ("max", f"EMA{R['params']['bk_ema']} máx.", "#76ff03", 1.2), ("ema200", f"EMA{R['params']['bk_ema200']}", "#2979ff", 2.2)):
+        fig.add_trace(go.Scatter(x=vis.index, y=_e[_k][v0:], mode="lines", name=_nm, line=dict(color=_cor, width=_w),
+                                 hovertemplate=_nm + ": %{y:.2f}<extra></extra>"), row=1, col=1)
 # Médias móveis e cruzamentos
 IND = R.get("ind") or tec.indicadores(df)
 MM_CORES = ["#fdd835", "#fb8c00", "#42a5f5", "#ab47bc"]
-if show_mm:
+if show_mm and not BASCKA:
     for i_, (k_, s_) in enumerate(IND["ma"].items()):
         fig.add_trace(go.Scatter(x=vis.index, y=s_.iloc[v0:], mode="lines", name=f"MM{k_}",
                                  line=dict(color=MM_CORES[i_], width=1.6 if i_ < 2 else 2.2),
@@ -725,6 +799,19 @@ if show_path:
             row=1, col=1)
         label(sc["pts"][-1][0], sc["pts"][-1][1], f"{nome} {seta}", c_, "left", 9)
 
+# Projeção BASCKA (modulo 12 do Pine): linha central e faixa
+if show_bkproj and R.get("bascka") and R["bascka"]["proj"]:
+    _pj = R["bascka"]["proj"]
+    _xs = [x_last] + [h_date(r["passo"]) for r in _pj]
+    fig.add_trace(go.Scatter(x=_xs, y=[price] + [r["sup"] for r in _pj], mode="lines", line=dict(width=1, dash="dash", color="rgba(76,175,80,.7)"),
+                             showlegend=False, hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=_xs, y=[price] + [r["inf"] for r in _pj], mode="lines", line=dict(width=1, dash="dash", color="rgba(229,57,53,.7)"),
+                             showlegend=False, hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=_xs, y=[price] + [r["central"] for r in _pj], mode="lines", line=dict(width=2, color="#00e5ff"),
+                             name=f"Projeção BASCKA ({R['bascka']['texto'].title()})",
+                             hovertext=["Hoje"] + [f"D+{r['passo']}: {r['central']:.2f} (faixa {r['inf']:.2f} – {r['sup']:.2f})" for r in _pj],
+                             hoverinfo="text"), row=1, col=1)
+
 # Cone de projecao estatistica (modelo 8.2: preco base e faixa +-1 desvio)
 if show_cone and PROJ is not None and len(PROJ["M82"]):
     m = PROJ["M82"]
@@ -778,6 +865,8 @@ if show_path:
     ys += [p[1] for k in ("main", "alt") for p in fc[k]["pts"]]
 if show_cone and PROJ is not None and len(PROJ["M82"]):
     ys += list(PROJ["M82"]["Preco_Otimista"]) + list(PROJ["M82"]["Preco_Pessimista"])
+if show_bkproj and R.get("bascka") and R["bascka"]["proj"]:
+    ys += [r["sup"] for r in R["bascka"]["proj"]] + [r["inf"] for r in R["bascka"]["proj"]]
 if fib and show_fib:
     ys += [v for _, v in fib["alvo_up"] + fib["alvo_dn"]]
 fig.update_yaxes(range=[min(ys) - pad, max(ys) + pad], row=1, col=1)
@@ -806,6 +895,16 @@ if st.session_state["aba_sel"] not in ABAS:
     st.session_state["aba_sel"] = ABAS[0]
 aba_sel = st.radio("Seção", ABAS, horizontal=True, key="aba_sel", label_visibility="collapsed")
 if aba_sel == ABAS[0]:
+    if BASCKA and R["bascka"]["proj"]:
+        _b = R["bascka"]
+        st.markdown(f"**Projeção do indicador BASCKA:** {_b['texto']} · força direcional {_b['score'] * 100:+.0f}% "
+                    f"· estrutura {'alta' if _b['dir_estr'] == 1 else 'baixa' if _b['dir_estr'] == -1 else 'indefinida'} "
+                    f"· {'aguardando sweep de alta' if _b['aguardando'] == 1 else 'aguardando sweep de baixa' if _b['aguardando'] == -1 else 'sem sweep pendente'}")
+        _rows = [{"Passo": f"D+{r['passo']}", "Data estimada": h_date(r["passo"]).strftime("%d/%m/%Y"), "Central": round(r["central"], 2),
+                  "Faixa": f"{r['inf']:.2f} – {r['sup']:.2f}"} for r in _b["proj"] if r["passo"] in (1, 5, 10, 15, 20) or r["passo"] == len(_b["proj"])]
+        st.dataframe(pd.DataFrame(_rows), hide_index=True, width="stretch")
+        st.caption("Reprodução da projeção do Pine: inclinação da EMA + pontuação do cenário, suavizada; faixa = ATR × amplitude × √passo.")
+        st.markdown("---")
     m, al = fc["main"], fc["alt"]
     st.markdown(f"**Cenário principal: {'ALTA ▲' if m['dir'] == 'ALTA' else 'BAIXA ▼'}** — base: {m['motivo']}.")
     rows = [{"Etapa": i, "Data estimada": p[0].strftime("%d/%m/%Y"), "Preço": round(p[1], 2),
@@ -974,6 +1073,22 @@ if aba_sel == ABAS[5]:
 st.caption("Ferramenta educacional, não é recomendação de investimento.")
 
 if aba_sel == ABAS[6]:
+    if BASCKA:
+        _b = R["bascka"]
+        _f = lambda v: "N/D" if not np.isfinite(v) else f"{v:.1f}"
+        _ad, _dp, _dm = _b["adx"][-1], _b["di_mais"][-1], _b["di_menos"][-1]
+        _lim = (R["params"]["bk_adx_min"], R["params"]["bk_adx_forte"])
+        st.markdown("**Painel BASCKA**")
+        st.dataframe(pd.DataFrame([
+            {"Item": "Ângulo EMA mínima / fechamento / máxima", "Valor": f"{_f(_b['ang']['min'][-1])}° / {_f(_b['ang']['close'][-1])}° / {_f(_b['ang']['max'][-1])}°"},
+            {"Item": "Tendência (EMAs)", "Valor": "COMPRADORA" if _b["tend_alta"] else "VENDEDORA" if _b["tend_baixa"] else "LATERAL"},
+            {"Item": "Tendência principal (EMA longa)", "Valor": {"ALTA": "ALTA", "BAIXA": "BAIXA"}.get(R["trend"][-1], "NEUTRA")},
+            {"Item": "Estrutura (pivots HH/HL ou LH/LL)", "Valor": "HH + HL" if _b["dir_av"] == 1 else "LH + LL" if _b["dir_av"] == -1 else "INDEFINIDA"},
+            {"Item": "ADX", "Valor": f"{_f(_ad)} ({'lateral/fraco' if _ad < _lim[0] else 'em desenvolvimento' if _ad < _lim[1] else 'tendência forte'})" if np.isfinite(_ad) else "N/D"},
+            {"Item": "+DI / -DI", "Valor": f"{_f(_dp)} / {_f(_dm)}"},
+            {"Item": "Operação", "Valor": "ATIVA" if _b["em_operacao"] else "AGUARDANDO"},
+        ]), hide_index=True, width="stretch")
+        st.markdown("---")
     _p = R["params"] if TECNICA else {}
     st.markdown(f"**MACD ({_p.get('macd_r', 12)}, {_p.get('macd_l', 26)}, {_p.get('macd_s', 9)}) e RSI ({_p.get('rsi_n', 14)})** "
                 "com os últimos candles exibidos. Cruzamentos das duas primeiras médias e do MACD entram como gatilhos na metodologia Técnica.")
