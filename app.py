@@ -505,6 +505,11 @@ try:
 except Exception as e:
     st.error(f"Erro na análise: {e}")
     st.stop()
+if (BASCKA and R.get("metodo") != "bascka") or (TECNICA and R.get("metodo") != "tecnica"):
+    st.error("A metodologia escolhida precisa de arquivos atualizados no repositório: confira se `smc_engine.py`, "
+             "`smc_tecnico.py` e `smc_bascka.py` (todos na raiz) são as versões mais recentes e reinicie o app "
+             "(Manage app → Reboot app).")
+    st.stop()
 
 if fonte == "Yahoo Finance":
     ativo_nome = ticker.strip().upper().replace(".SA", "")
@@ -895,7 +900,7 @@ if st.session_state["aba_sel"] not in ABAS:
     st.session_state["aba_sel"] = ABAS[0]
 aba_sel = st.radio("Seção", ABAS, horizontal=True, key="aba_sel", label_visibility="collapsed")
 if aba_sel == ABAS[0]:
-    if BASCKA and R["bascka"]["proj"]:
+    if BASCKA and R.get("bascka") and R["bascka"]["proj"]:
         _b = R["bascka"]
         st.markdown(f"**Projeção do indicador BASCKA:** {_b['texto']} · força direcional {_b['score'] * 100:+.0f}% "
                     f"· estrutura {'alta' if _b['dir_estr'] == 1 else 'baixa' if _b['dir_estr'] == -1 else 'indefinida'} "
